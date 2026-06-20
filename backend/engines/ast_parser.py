@@ -79,10 +79,14 @@ def _find_dead_funcs(tree: ast.AST) -> list[str]:
     defined: dict[str, int] = {}
     called: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             defined[node.name] = node.lineno
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            called.add(node.func.id)
+        elif isinstance(node, ast.Call):
+            # bare call foo() and method call obj.foo() both count as "used"
+            if isinstance(node.func, ast.Name):
+                called.add(node.func.id)
+            elif isinstance(node.func, ast.Attribute):
+                called.add(node.func.attr)
     return [n for n in defined if n not in called and not n.startswith("_")]
 
 
@@ -162,7 +166,7 @@ def build_graph(code: str, risk: RiskResult) -> dict:
     try:
         tree = ast.parse(code)
         for n in ast.walk(tree):
-            if isinstance(n, ast.FunctionDef):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 functions.append((n.name, n.lineno))
         dead_fns = _find_dead_funcs(tree)
     except SyntaxError:

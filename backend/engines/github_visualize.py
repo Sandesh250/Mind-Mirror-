@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import re
 from pathlib import PurePosixPath
@@ -439,10 +440,8 @@ def _parse_requirements_txt(text: str, source: str) -> list[dict]:
 
 
 def _parse_package_json(text: str, source: str) -> list[dict]:
-    import json as _json
-
     try:
-        data = _json.loads(text)
+        data = json.loads(text)
     except Exception:
         return []
     out: list[dict] = []
@@ -463,10 +462,8 @@ def _parse_package_json(text: str, source: str) -> list[dict]:
 
 
 def _parse_composer_json(text: str, source: str) -> list[dict]:
-    import json as _json
-
     try:
-        data = _json.loads(text)
+        data = json.loads(text)
     except Exception:
         return []
     out: list[dict] = []
@@ -743,8 +740,11 @@ async def visualize_repo(token: str, owner: str, repo: str) -> dict:
         branch = repo_meta.get("default_branch") or "main"
         # Resolve branch → commit SHA → tree.
         ref = await _gh_get(client, f"{_GH_API}/repos/{owner}/{repo}/branches/{branch}", token)
-        head_sha = ref["commit"]["sha"]
-        tree_sha = ref["commit"]["commit"]["tree"]["sha"]
+        commit = (ref or {}).get("commit") or {}
+        head_sha = commit.get("sha")
+        tree_sha = (((commit.get("commit") or {}).get("tree")) or {}).get("sha")
+        if not head_sha or not tree_sha:
+            raise GithubError(502, {"message": f"Branch '{branch}' has no resolvable commit tree."})
 
         tree = await _gh_get(
             client,

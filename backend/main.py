@@ -529,8 +529,6 @@ def _build_exploit_prompt(body: "AIExploitationRequest") -> str:
     """Lay out the user's prompt + the real scan context as a single message
     the LLM can reason over. Truncates aggressively to stay well under the
     model's context window on large repos."""
-    import json as _json
-
     preset_hint = ""
     preset = (body.preset or "").lower()
     if preset == "security":
@@ -584,10 +582,10 @@ def _build_exploit_prompt(body: "AIExploitationRequest") -> str:
             else ""
         )
         ctx_block = (
-            f"Scan summary: {_json.dumps(ctx.summary or {})}\n"
+            f"Scan summary: {json.dumps(ctx.summary or {})}\n"
             f"{summary_line}\n"
             f"Interesting files (up to 30):\n"
-            f"{_json.dumps(interesting, indent=None)}"
+            f"{json.dumps(interesting, indent=None)}"
         )
 
     return (
@@ -637,8 +635,6 @@ async def github_ai_exploitation(
             },
         )
 
-    import json as _json
-
     user_prompt = _build_exploit_prompt(body)
     result: dict | None = None
     model_label = f"groq/{config.GROQ_MODEL}"
@@ -661,7 +657,7 @@ async def github_ai_exploitation(
                 ],
             )
             raw = resp.choices[0].message.content or "{}"
-            return _json.loads(raw)
+            return json.loads(raw)
 
         result = await _asyncio.wait_for(
             _asyncio.to_thread(_call), timeout=config.LLM_TIMEOUT_SEC
@@ -678,6 +674,11 @@ async def github_ai_exploitation(
                 ),
             },
         )
+
+    # The model can return a non-object top-level JSON (array/scalar) despite
+    # json_object mode; treat anything but a dict as an empty result.
+    if not isinstance(result, dict):
+        result = {}
 
     # Normalise and clamp the LLM's output. Also validate any file paths it
     # emits against the scan context so we don't display hallucinated files.

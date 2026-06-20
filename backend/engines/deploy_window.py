@@ -4,10 +4,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 
-def _simple_fix_classes() -> set[str]:
-    return {"sql injection", "sql injection_concat", "sql injection_fstring"}
-
-
 def _classify_fix(vulnerabilities: list[dict]) -> tuple[str, str]:
     """Return (complexity, preview). Complexity: simple | environment | refactor | dependency | none."""
     if not vulnerabilities:

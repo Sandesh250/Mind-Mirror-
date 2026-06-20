@@ -538,7 +538,10 @@ export function AutoAISuggestionsTab() {
     );
   }, [issues, active, query]);
 
-  const autofixable = issues.filter((i) => i.proposedFix.confident).length;
+  const autofixable = useMemo(
+    () => issues.filter((i) => i.proposedFix.confident).length,
+    [issues]
+  );
 
   if (!repo) {
     return (

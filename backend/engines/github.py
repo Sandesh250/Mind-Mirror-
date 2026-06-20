@@ -124,17 +124,27 @@ async def fetch_user(token: str) -> dict:
     }
 
 
-async def fetch_repos(token: str, per_page: int = 50) -> list[dict]:
+async def fetch_repos(token: str, per_page: int = 100, max_repos: int = 300) -> list[dict]:
     url = f"{_GH_API}/user/repos"
-    params = {
-        "sort": "updated",
-        "direction": "desc",
-        "per_page": per_page,
-        "visibility": "all",
-        "affiliation": "owner,collaborator,organization_member",
-    }
+    body: list[dict] = []
     async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT) as client:
-        body = await _get(client, url, token, params=params)
+        page = 1
+        while len(body) < max_repos:
+            chunk = await _get(client, url, token, params={
+                "sort": "updated",
+                "direction": "desc",
+                "per_page": per_page,
+                "page": page,
+                "visibility": "all",
+                "affiliation": "owner,collaborator,organization_member",
+            })
+            if not chunk:
+                break
+            body.extend(chunk)
+            if len(chunk) < per_page:
+                break
+            page += 1
+    body = body[:max_repos]
     return [
         {
             "id": r["id"],

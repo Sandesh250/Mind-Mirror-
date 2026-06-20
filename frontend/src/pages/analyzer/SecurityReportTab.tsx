@@ -193,7 +193,7 @@ function buildBuckets(viz: RepoVisualization): Buckets {
 }
 
 function combinedSeverityDistribution(b: Buckets) {
-  const counts: Record<string, number> = { critical: 0, high: 0, medium: 0, low: 0 };
+  const counts: Record<string, number> = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
   for (const i of b.issues) counts[i.severity] = (counts[i.severity] ?? 0) + 1;
   for (const s of b.secrets) {
     const sev = s.confidence === "high" ? "high" : s.confidence === "medium" ? "medium" : "low";
@@ -206,6 +206,7 @@ function combinedSeverityDistribution(b: Buckets) {
     { name: "High", value: counts.high, fill: "#d0342c" },
     { name: "Medium", value: counts.medium, fill: "#d4a017" },
     { name: "Low", value: counts.low, fill: "#2c6ed0" },
+    { name: "Info", value: counts.info, fill: "#7a8aa0" },
   ].filter((d) => d.value > 0);
 }
 
@@ -365,7 +366,7 @@ export function SecurityReportTab() {
           <CardHeader
             icon={<Shield className="w-4 h-4" strokeWidth={1.75} />}
             title="Severity distribution"
-            subtitle={`Across ${buckets.issues.length + buckets.secrets.length + buckets.sca.length} finding${buckets.issues.length + buckets.secrets.length + buckets.sca.length === 1 ? "" : "s"}`}
+            subtitle={`Across ${buckets.issues.length + buckets.secrets.length + buckets.sca.length + buckets.iac.length} finding${buckets.issues.length + buckets.secrets.length + buckets.sca.length + buckets.iac.length === 1 ? "" : "s"}`}
           />
           <CardBody className="pt-1">
             {dist.length === 0 ? (

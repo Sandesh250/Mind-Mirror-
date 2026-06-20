@@ -84,7 +84,7 @@ async def decide(
                 timeout=config.LLM_TIMEOUT_SEC,
             )
             provider = f"groq/{config.GROQ_MODEL}"
-        except (asyncio.TimeoutError, Exception) as e:
+        except Exception as e:
             log.warning("Groq call failed, simulating: %s", e)
             result = None
 

@@ -183,5 +183,9 @@ function layout(graph: FlowGraphType) {
       position: { x: col * xGap + 40, y: row * yGap + 40 },
     };
   });
-  return { nodes: positioned, edges: graph.edges };
+  // Drop edges that reference a node id not in the graph; ReactFlow errors on
+  // dangling source/target handles and silently omits the edge otherwise.
+  const nodeIds = new Set(positioned.map((n) => n.id));
+  const edges = graph.edges.filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target));
+  return { nodes: positioned, edges };
 }
