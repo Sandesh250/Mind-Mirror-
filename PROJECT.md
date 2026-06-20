@@ -3,7 +3,7 @@
 > **The autonomous CI/CD decision engine.**
 > Every scanner flags a risk and waits for a human. MindMirror **decides** — and shows you why.
 
-Built for **BMSCE Athernex 2025** by **Team Resolute Resolvers** —
+Built by **Team Resolute Resolvers** —
 S Dheeran · Sandesh S Patrot · Roshan George · Revanth Vishnu Reddy C B.
 
 ---
@@ -1277,7 +1277,7 @@ final actions.
 ### One-time GitHub OAuth App setup
 
 1. Go to github.com/settings/developers, click New OAuth App.
-2. Name: MindMirror (Athernex demo). Homepage: http://localhost:5173.
+2. Name: MindMirror (demo). Homepage: http://localhost:5173.
    Callback URL: http://localhost:5173 (Device Flow ignores it but
    GitHub requires a value).
 3. After creation, open the app and enable Device Flow.
@@ -1354,7 +1354,7 @@ Things that are **scoped down** (surfaced honestly in the UI):
 
 ## 25. Credits
 
-**Team Resolute Resolvers** — BMSCE Athernex 2025
+**Team Resolute Resolvers**
 
 - **S Dheeran**
 - **Sandesh S Patrot**

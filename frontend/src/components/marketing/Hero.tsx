@@ -24,11 +24,8 @@ export function Hero() {
       >
         <motion.div
           variants={fadeUp}
-          className="inline-flex items-center gap-2 pr-3 pl-1 py-1 bg-surface border border-border rounded-pill text-[12px] text-ink-2 mb-7 shadow-sm"
+          className="inline-flex items-center px-3 py-1 bg-surface border border-border rounded-pill text-[12px] text-ink-2 mb-7 shadow-sm"
         >
-          <span className="bg-accent-soft text-amber-700 font-medium px-2 py-0.5 rounded-pill text-[11px] tracking-wide">
-            Athernex 2025
-          </span>
           Detection → decision, without the human in the loop.
         </motion.div>
 

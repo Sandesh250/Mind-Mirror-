@@ -2,7 +2,7 @@
 
 > **The autonomous CI/CD decision engine.** Every scanner flags a risk and waits for a human. MindMirror decides — and shows you why.
 
-A production-grade prototype built for BMSCE Athernex 2025 by **Team Resolute
+A production-grade prototype built by **Team Resolute
 Resolvers** (S Dheeran · Sandesh S Patrot · Roshan George · Revanth Vishnu
 Reddy C B). It runs a dual-agent decision pipeline (RL-style rule agent +
 contextual LLM agent), a live arbiter debate when they disagree, blast-radius

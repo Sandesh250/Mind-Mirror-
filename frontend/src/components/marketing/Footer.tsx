@@ -11,7 +11,7 @@ export function Footer() {
           <a href="#scenarios" className="hover:text-ink-1 transition-colors">Demos</a>
         </div>
         <div className="ml-auto text-ink-4">
-          Built by Team Resolute Resolvers · BMSCE Athernex 2025
+          Built by Team Resolute Resolvers
         </div>
       </div>
     </footer>
