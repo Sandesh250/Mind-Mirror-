@@ -68,6 +68,53 @@ def test_pure_ingest() -> int:
     return len(fails)
 
 
+def test_edges() -> int:
+    """Regression tests for the triage hardening fixes (#1-#4)."""
+    doc = {
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {"name": "Mixed", "rules": [
+                {"id": "rejected-rule"},
+                {"id": "iam-execution-role", "properties": {"tags": ["iac"]}},
+            ]}},
+            "results": [
+                # #1: a REJECTED suppression means the finding is still active -> keep it.
+                {"ruleId": "rejected-rule", "level": "warning",
+                 "suppressions": [{"kind": "external", "status": "rejected"}],
+                 "message": {"text": "still active"},
+                 "locations": [{"physicalLocation": {
+                     "artifactLocation": {"uri": "a.py"}, "region": {"startLine": 3}}}]},
+                # #2: a null location entry must not crash ingest.
+                {"ruleId": "iam-execution-role", "level": "error",
+                 "message": {"text": "IAM execution role too broad"},
+                 "locations": [None]},
+                # #3: float startLine must coerce to int 12, not zero out.
+                # #4: "execution" must NOT be miscategorized as rce.
+                {"ruleId": "iam-execution-role", "level": "warning",
+                 "message": {"text": "floatline"},
+                 "locations": [{"physicalLocation": {
+                     "artifactLocation": {"uri": "b.tf"}, "region": {"startLine": 12.0}}}]},
+            ],
+        }],
+    }
+    risk, triage, _ = sarif_ingest.ingest(json.dumps(doc))
+    by_title = {f.title: f for f in risk.findings}
+    iam = next((f for f in risk.findings if f.title.startswith("IAM execution")), None)
+    checks = {
+        "rejected suppression kept": triage["kept"] == 3 and triage["suppressed"] == 0,
+        "null location no crash": iam is not None,
+        "float startLine coerced to 12": by_title.get("floatline") is not None
+            and by_title["floatline"].line == 12,
+        "execution NOT rce": iam is not None and iam.category != "rce",
+    }
+    fails = [k for k, ok in checks.items() if not ok]
+    print(f"[edges] kept={triage['kept']} suppressed={triage['suppressed']} "
+          f"iam_category={iam.category if iam else None}")
+    for k in fails:
+        print(f"  FAIL: {k}")
+    return len(fails)
+
+
 def test_live() -> int:
     try:
         r = httpx.post(
@@ -95,6 +142,6 @@ def test_live() -> int:
 
 
 if __name__ == "__main__":
-    fails = test_pure_ingest() + test_live()
+    fails = test_pure_ingest() + test_edges() + test_live()
     print("\n" + ("OK" if fails == 0 else f"{fails} FAILED"))
     sys.exit(1 if fails else 0)

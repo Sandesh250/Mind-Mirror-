@@ -42,13 +42,12 @@ def decide(risk: dict, blast: dict, blame: dict) -> dict:
     severity = risk["severity"]
     exposed = risk["exposed_secrets"]
 
-    action = None
+    matched = None
     for rmin, rmax, sev, act in _DECISION_TABLE:
         if rmin <= score <= rmax and sev == severity:
-            action = act
+            matched = act
             break
-    if action is None:
-        action = _SEVERITY_FLOOR.get(severity, "PASS")
+    action = matched if matched is not None else _SEVERITY_FLOOR.get(severity, "PASS")
 
     # Hard overrides
     if exposed:
@@ -59,7 +58,10 @@ def decide(risk: dict, blast: dict, blame: dict) -> dict:
         action = "BLOCK_BUILD"
 
     reason_bits: list[str] = []
-    reason_bits.append(f"rule match: risk {score}, severity {severity}")
+    if matched is not None:
+        reason_bits.append(f"rule match: risk {score}, severity {severity}")
+    else:
+        reason_bits.append(f"severity floor: no rule for risk {score}, severity {severity}")
     if blame.get("weight", 0):
         reason_bits.append(f"blame weight +{blame['weight']} (repeat pattern)")
     if exposed:

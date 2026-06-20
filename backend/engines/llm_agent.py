@@ -98,11 +98,13 @@ async def decide(
     # Clamp + guardrails
     result["action"] = _guardrail(result.get("action", "PASS"), risk)
     result["confidence"] = max(0.05, min(0.99, float(result.get("confidence", 0.7))))
-    # Groq can return valid JSON without 'reasoning'; downstream (arbiter,
-    # UI) reads it directly, so guarantee a non-empty string here.
-    result["reasoning"] = str(result.get("reasoning") or "").strip() or (
-        "No reasoning returned by the model."
-    )
+    # Groq can return valid JSON with 'reasoning' missing or non-string;
+    # downstream (arbiter, UI) reads it directly, so guarantee a non-empty
+    # string and never surface a Python repr of a list/dict.
+    reasoning = result.get("reasoning")
+    result["reasoning"] = (
+        reasoning.strip() if isinstance(reasoning, str) else ""
+    ) or "No reasoning returned by the model."
     return result
 
 

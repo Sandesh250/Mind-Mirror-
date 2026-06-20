@@ -15,24 +15,45 @@ from __future__ import annotations
 import json
 import re
 
-from .risk_engine import Finding, RiskResult, _SEVERITY_WEIGHT
+from .risk_engine import Finding, RiskResult, _SEVERITY_ORDER, aggregate_score, top_severity
 
 # SARIF result.level -> our severity, used when no numeric security-severity.
 _LEVEL_TO_SEV = {"error": "high", "warning": "medium", "note": "low", "none": "info"}
 
-_SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
-
 # First matching pattern (over ruleId + tags + message) wins the category,
 # reusing risk_engine's taxonomy so downstream logic treats it identically.
+# exec/eval are anchored so they don't match inside execution/evaluation
+# (common in IaC "execution role" rules, which must fall through to iac/auth).
 _CATEGORY_RULES: list[tuple[str, str]] = [
     (r"secret|credential|password|token|api[_-]?key|private[_-]?key", "secret"),
     (r"sql|injection|xxe|ssrf|ldap|xpath|tainted", "injection"),
-    (r"\brce\b|command|os[_-]?command|exec|eval|deserial|pickle", "rce"),
+    (r"\brce\b|command|\bexec\b|\beval\b|deserial|pickle|unsafe[_-]?reflection", "rce"),
     (r"crypto|cipher|hash|md5|sha1|weak[_-]?random|tls|ssl", "crypto"),
     (r"depend|cve|vulnerable[_-]?(?:package|component)|outdated|license", "dependency"),
     (r"iac|terraform|kubernetes|k8s|dockerfile|cloudformation|checkov", "iac"),
     (r"auth|access[_-]?control|authoriz|permission|privilege", "auth"),
 ]
+
+
+def _is_suppressed(result: dict) -> bool:
+    """True only if the finding is actually suppressed. SARIF suppressions
+    carry a status; 'rejected'/'underReview' mean the finding is still active.
+    An absent status defaults to 'accepted' (suppressed) per the SARIF spec.
+    """
+    sups = result.get("suppressions")
+    if not isinstance(sups, list) or not sups:
+        return False
+    return any(
+        str((s or {}).get("status", "accepted")).lower() == "accepted" for s in sups
+    )
+
+
+def _coerce_line(raw: object) -> int:
+    """SARIF startLine should be an int, but some tools emit floats/strings."""
+    try:
+        return int(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
 
 
 def _severity(result: dict, rule: dict) -> str:
@@ -88,7 +109,7 @@ def ingest(sarif_json: str) -> tuple[RiskResult, dict, str]:
         if driver.get("name"):
             tools.append(driver["name"])
         rules = [r for r in (driver.get("rules") or []) if isinstance(r, dict)]
-        rules_by_id = {r.get("id"): r for r in rules}
+        rules_by_id = {r["id"]: r for r in rules if r.get("id")}
 
         for result in run.get("results") or []:
             ingested += 1
@@ -96,8 +117,8 @@ def ingest(sarif_json: str) -> tuple[RiskResult, dict, str]:
                 result.get("ruleId") or (result.get("rule") or {}).get("id") or "unknown"
             )
 
-            # Drop already-triaged noise: suppressed findings and level "none".
-            if result.get("suppressions") or str(result.get("level") or "").lower() == "none":
+            # Drop already-triaged noise: actually-suppressed findings and level "none".
+            if _is_suppressed(result) or str(result.get("level") or "").lower() == "none":
                 suppressed += 1
                 continue
 
@@ -109,10 +130,11 @@ def ingest(sarif_json: str) -> tuple[RiskResult, dict, str]:
             rule = rule or {}
 
             message = (result.get("message") or {}).get("text") or rule_id
-            phys = ((result.get("locations") or [{}])[0]).get("physicalLocation") or {}
+            locations = result.get("locations") or []
+            phys = ((locations[0] if locations else {}) or {}).get("physicalLocation") or {}
             file = (phys.get("artifactLocation") or {}).get("uri") or "unknown"
             region = phys.get("region") or {}
-            line = region.get("startLine") or 0
+            line = _coerce_line(region.get("startLine"))
             snippet = (region.get("snippet") or {}).get("text") or ""
 
             key = (rule_id, file, line)
@@ -130,14 +152,22 @@ def ingest(sarif_json: str) -> tuple[RiskResult, dict, str]:
                 id=f"sarif-{len(seen) + 1}",
                 title=str(message).splitlines()[0][:120],
                 severity=_severity(result, rule),
-                line=int(line) if isinstance(line, int) else 0,
-                evidence=(snippet or str(message)).strip()[:300],
+                line=line,
+                evidence=f"{file}:{line} {snippet or message}".strip()[:300],
                 category=_category(rule_id, tags, str(message)),
                 fix_hint=str(fix_hint).strip()[:300],
             )
-            context_lines.append(f"{file}:{line} {snippet or message}".strip())
+            # Context drives blast_radius / ast_parser / llm_agent, which expect
+            # real code. Use the snippet only (not the file path) so service
+            # keywords match actual code, not directory names.
+            context_lines.append((snippet or str(message)).strip())
 
-    findings = sorted(seen.values(), key=lambda f: _SEV_RANK.get(f.severity, 0), reverse=True)
+    # Worst-severity first so vulnerabilities[0] (used for fix classification)
+    # is the most severe; reuses risk_engine's ordering, no parallel table.
+    findings = sorted(
+        seen.values(),
+        key=lambda f: _SEVERITY_ORDER.index(f.severity) if f.severity in _SEVERITY_ORDER else len(_SEVERITY_ORDER),
+    )
     triage = {
         "tool": ", ".join(dict.fromkeys(tools)) or "unknown",
         "ingested": ingested,
@@ -149,16 +179,13 @@ def ingest(sarif_json: str) -> tuple[RiskResult, dict, str]:
 
 
 def _aggregate(findings: list[Finding]) -> RiskResult:
-    """Roll findings into a RiskResult using the same scoring as risk_engine.scan."""
+    """Roll findings into a RiskResult, reusing risk_engine's scoring + ordering
+    so SARIF and source-scan paths can never drift. No user-input boost here —
+    SARIF has no source to detect adjacency against.
+    """
     exposed = any(f.category == "secret" for f in findings)
-    score = 50 if exposed else 0
-    for f in findings:
-        score += _SEVERITY_WEIGHT.get(f.severity, 0)
-    if len(findings) > 1:
-        score += min(10, (len(findings) - 1) * 4)
-    score = min(score, 100)
-
-    top_sev = findings[0].severity if findings else "low"
+    score = aggregate_score(findings, exposed_secrets=exposed)
+    top_sev = top_severity(findings)
     vuln_type = findings[0].title if findings else "no issues detected"
     summary = (
         f"{len(findings)} finding(s) after SARIF triage — top severity "

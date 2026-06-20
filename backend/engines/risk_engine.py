@@ -575,6 +575,33 @@ class RiskResult:
         }
 
 
+# Highest-to-lowest. Shared by scan() and SARIF ingestion so the two paths
+# never disagree on ordering. ("info" is tracked for weighting but top_severity
+# floors at "low", matching the original scan behavior.)
+_SEVERITY_ORDER: tuple[str, ...] = ("critical", "high", "medium", "low", "info")
+
+
+def aggregate_score(findings: list[Finding], *, exposed_secrets: bool, bonus: int = 0) -> int:
+    """Roll findings into a 0-100 risk score: +50 for any secret, the summed
+    severity weights, a per-finding tail-risk bump, plus an optional context
+    `bonus` (e.g. user-input adjacency, which only the source scanner can see).
+    """
+    score = (50 if exposed_secrets else 0) + bonus
+    score += sum(_SEVERITY_WEIGHT.get(f.severity, 0) for f in findings)
+    if len(findings) > 1:
+        score += min(10, (len(findings) - 1) * 4)
+    return min(score, 100)
+
+
+def top_severity(findings: list[Finding]) -> Severity:
+    """Worst severity present, floored at 'low' (matches scan's original loop)."""
+    present = {f.severity for f in findings}
+    for s in ("critical", "high", "medium", "low"):
+        if s in present:
+            return s
+    return "low"
+
+
 def _lines(code: str) -> list[str]:
     return code.splitlines() or [""]
 
@@ -632,11 +659,6 @@ def scan(code: str) -> RiskResult:
     findings = deduped
 
     exposed_secrets = any(f.category == "secret" for f in findings)
-    score = 0
-    if exposed_secrets:
-        score += 50
-    for f in findings:
-        score += _SEVERITY_WEIGHT.get(f.severity, 0)
 
     # contextual boost: user-input-adjacent injection is much worse than a
     # hand-written constant; bump accordingly.
@@ -647,24 +669,12 @@ def scan(code: str) -> RiskResult:
         code,
         re.I,
     )
-    if touches_user_input and any(
+    bonus = 20 if (touches_user_input and any(
         f.category in {"injection", "rce", "deserialization"} for f in findings
-    ):
-        score += 20
+    )) else 0
 
-    # every additional finding past the first adds tail risk
-    if len(findings) > 1:
-        score += min(10, (len(findings) - 1) * 4)
-
-    score = min(score, 100)
-
-    severities = [f.severity for f in findings]
-    top_sev: Severity = "low"
-    for s in ("critical", "high", "medium", "low"):
-        if s in severities:
-            top_sev = s
-            break
-
+    score = aggregate_score(findings, exposed_secrets=exposed_secrets, bonus=bonus)
+    top_sev = top_severity(findings)
     vuln_type = findings[0].title if findings else "no issues detected"
 
     if not findings:
