@@ -15,6 +15,7 @@ frontend/dist/
 *.log
 .DS_Store
 .vite/
+*.tsbuildinfo
 
 # IDE
 .vscode/
