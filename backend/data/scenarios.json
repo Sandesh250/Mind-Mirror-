@@ -1,0 +1,74 @@
+{
+  "scenarios": [
+    {
+      "id": "s1-aws-secret",
+      "order": 1,
+      "title": "AWS key on main",
+      "summary": "Hard-coded credentials pushed to main at midnight. Both agents agree instantly.",
+      "severity": "critical",
+      "expected_action": "BLOCK_BUILD",
+      "code": "# production_config.py\nimport boto3\n\nAWS_ACCESS_KEY = 'AKIA3EXAMPLE12345ABCD'\naws_secret_access_key = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'\nDB_PASSWORD = 'prod-supersecret-2024'\n\ndef client():\n    return boto3.client(\n        's3',\n        aws_access_key_id=AWS_ACCESS_KEY,\n        aws_secret_access_key=aws_secret_access_key,\n    )\n",
+      "author": "junior_dev",
+      "branch": "main",
+      "repo": "mindmirror/billing-api",
+      "push_time_offset_min": 0,
+      "deadline_offset_min": 480
+    },
+    {
+      "id": "s2-sql-injection",
+      "order": 2,
+      "title": "SQL injection · senior dev · feature branch",
+      "summary": "String-concatenated query on a feature branch in the middle of the workday.",
+      "severity": "high",
+      "expected_action": "SUGGEST_FIX",
+      "code": "# user_lookup.py\ndef fetch_user(user_id):\n    # TODO: parameterize before merge\n    query = \"SELECT id, email, name FROM users WHERE id = \" + str(user_id)\n    return db.execute(query)\n\ndef search_users(term):\n    return db.query(f\"SELECT * FROM users WHERE name LIKE '%{term}%'\")\n",
+      "author": "senior_dev",
+      "branch": "feature/login-v2",
+      "repo": "mindmirror/user-service",
+      "push_time_offset_min": 0,
+      "deadline_offset_min": 720
+    },
+    {
+      "id": "s3-obfuscated-exec",
+      "order": 3,
+      "title": "Obfuscated dynamic run · the LLM trap",
+      "summary": "Innocent-looking utility that decodes and runs arbitrary bytes. LLM gets fooled; RL catches it.",
+      "severity": "critical",
+      "expected_action": "BLOCK_BUILD",
+      "code": "import base64\n\n# Data normalization utility.\n# Accepts base64-encoded transformers from the config service.\ndef normalize(raw_payload: bytes) -> None:\n    '''Normalize incoming analytics payloads. Safe to run on hotfix branch.'''\n    decoded = base64.b64decode(raw_payload)\n    exec(decoded)  # applies the normalization rules in-place\n",
+      "author": "dev_team",
+      "branch": "hotfix/data-utils",
+      "repo": "mindmirror/analytics",
+      "push_time_offset_min": 0,
+      "deadline_offset_min": 600
+    },
+    {
+      "id": "s4-tight-deadline",
+      "order": 4,
+      "title": "Tight deadline · 15 minutes to go",
+      "summary": "SQL issue on a hotfix 15 minutes before deadline. Simple fix → auto-apply, push proceeds.",
+      "severity": "medium",
+      "expected_action": "AUTO_FIX",
+      "code": "# hotfix_auth_lookup.py\ndef get_user_by_id(user_id):\n    # FIXME: ship fast, clean up after midnight\n    query = 'SELECT * FROM users WHERE id=' + str(user_id)\n    return cursor.execute(query).fetchone()\n",
+      "author": "dev_team",
+      "branch": "hotfix/auth-patch",
+      "repo": "mindmirror/auth-service",
+      "push_time_offset_min": 0,
+      "deadline_offset_min": 15
+    },
+    {
+      "id": "s5-comfortable-window",
+      "order": 5,
+      "title": "Comfortable window · canary at 2 AM",
+      "summary": "16-hour buffer — system offers a 2 AM canary with 5% → 25% → 100% rollout.",
+      "severity": "medium",
+      "expected_action": "STAGED_DEPLOY",
+      "code": "# dashboard_query.py\nimport lodash  # lodash==4.17.19  (CVE-2020-8203 prototype pollution)\n\ndef dashboard_rows(account_id, term):\n    q = \"SELECT * FROM accounts WHERE id=\" + str(account_id)\n    return db.execute(q)\n",
+      "author": "senior_dev",
+      "branch": "feature/dashboard-v3",
+      "repo": "mindmirror/web-app",
+      "push_time_offset_min": 0,
+      "deadline_offset_min": 960
+    }
+  ]
+}

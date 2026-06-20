@@ -1,0 +1,93 @@
+@import "./tokens.css";
+@import "reactflow/dist/style.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-size-adjust: 100%;
+  }
+  body {
+    font-family: "Geist", "Inter", ui-sans-serif, system-ui, sans-serif;
+    font-size: 15px;
+    line-height: 1.65;
+    color: var(--dds-ink-2);
+    background: var(--dds-canvas);
+    font-feature-settings: "ss01", "cv11";
+    min-height: 100vh;
+  }
+  h1, h2, h3, h4 { color: var(--dds-ink-1); text-wrap: balance; }
+  p { text-wrap: pretty; }
+  *:focus-visible {
+    outline: none;
+    box-shadow: var(--dds-focus);
+    border-radius: 4px;
+  }
+
+  ::selection { background: var(--dds-amber-200); color: var(--dds-ink-1); }
+}
+
+@layer components {
+  /* Scrollbar polish */
+  .scroll-tame::-webkit-scrollbar { width: 10px; height: 10px; }
+  .scroll-tame::-webkit-scrollbar-track { background: transparent; }
+  .scroll-tame::-webkit-scrollbar-thumb {
+    background: var(--dds-surface-3);
+    border-radius: 10px;
+    border: 2px solid var(--dds-canvas);
+  }
+  .scroll-tame::-webkit-scrollbar-thumb:hover { background: var(--dds-border-strong); }
+
+  /* Reactflow theming */
+  .react-flow__attribution { display: none !important; }
+  .react-flow__pane { background: transparent; }
+  .react-flow__edge-path { transition: stroke 220ms var(--dds-ease-out); }
+  .react-flow__handle {
+    background: var(--dds-border-strong);
+    width: 7px;
+    height: 7px;
+    border: 1.5px solid var(--dds-surface);
+  }
+  .react-flow__controls {
+    box-shadow: var(--dds-shadow-sm);
+    border-radius: 10px;
+    border: 1px solid var(--dds-border);
+    background: var(--dds-surface);
+    overflow: hidden;
+  }
+  .react-flow__controls-button {
+    background: var(--dds-surface);
+    border-bottom: 1px solid var(--dds-border);
+    color: var(--dds-ink-2);
+    width: 28px;
+    height: 28px;
+  }
+  .react-flow__controls-button:hover { background: var(--dds-surface-2); }
+  .react-flow__controls-button svg { fill: currentColor; }
+
+  /* Grid texture for marketing sections */
+  .texture-grid {
+    background-image:
+      linear-gradient(var(--dds-overlay) 1px, transparent 1px),
+      linear-gradient(90deg, var(--dds-overlay) 1px, transparent 1px);
+    background-size: 48px 48px;
+  }
+}
+
+@layer utilities {
+  .text-balance { text-wrap: balance; }
+  .text-pretty { text-wrap: pretty; }
+  .tabular { font-variant-numeric: tabular-nums; }
+}
+
+/* Respect reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}

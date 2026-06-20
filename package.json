@@ -1,0 +1,19 @@
+{
+  "name": "mindmirror",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Autonomous CI/CD decision engine — MindMirror",
+  "scripts": {
+    "setup": "node scripts/run_setup.mjs",
+    "dev": "concurrently -n backend,frontend -c magenta,cyan \"npm:dev:backend\" \"npm:dev:frontend\"",
+    "dev:backend": "node scripts/run_backend.mjs",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "start": "node scripts/run_start.mjs",
+    "test:scenarios": "node scripts/run_smoke.mjs",
+    "typecheck": "npm --prefix frontend run typecheck"
+  },
+  "devDependencies": {
+    "concurrently": "^9.0.1"
+  }
+}

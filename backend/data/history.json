@@ -1,0 +1,58 @@
+{
+  "entries": [
+    {
+      "timestamp": "2026-06-20T06:21:23.098973",
+      "action": "BLOCK_BUILD",
+      "author": "junior_dev",
+      "branch": "main",
+      "risk_score": 100,
+      "scenario_id": "s1-aws-secret",
+      "summary": "3 issue(s) detected \u2014 top severity critical (AWS secret access key literal)."
+    },
+    {
+      "timestamp": "2026-06-20T06:21:24.030506",
+      "action": "SUGGEST_FIX",
+      "author": "senior_dev",
+      "branch": "feature/login-v2",
+      "risk_score": 40,
+      "scenario_id": "s2-sql-injection",
+      "summary": "1 issue(s) detected \u2014 top severity high (String-concatenated SQL query)."
+    },
+    {
+      "timestamp": "2026-06-20T06:21:24.047448",
+      "action": "BLOCK_BUILD",
+      "author": "dev_team",
+      "branch": "hotfix/data-utils",
+      "risk_score": 64,
+      "scenario_id": "s3-obfuscated-exec",
+      "summary": "2 issue(s) detected \u2014 top severity critical (exec() call on a variable)."
+    },
+    {
+      "timestamp": "2026-06-20T06:21:25.214981",
+      "action": "AUTO_FIX",
+      "author": "dev_team",
+      "branch": "hotfix/auth-patch",
+      "risk_score": 40,
+      "scenario_id": "s4-tight-deadline",
+      "summary": "1 issue(s) detected \u2014 top severity high (String-concatenated SQL query)."
+    },
+    {
+      "timestamp": "2026-06-20T06:21:26.343397",
+      "action": "STAGED_DEPLOY",
+      "author": "senior_dev",
+      "branch": "feature/dashboard-v3",
+      "risk_score": 54,
+      "scenario_id": "s5-comfortable-window",
+      "summary": "2 issue(s) detected \u2014 top severity high (String-concatenated SQL query)."
+    },
+    {
+      "timestamp": "2026-06-20T06:21:28.393053",
+      "action": "BLOCK_BUILD",
+      "author": "dev",
+      "branch": "feature/x",
+      "risk_score": 100,
+      "scenario_id": null,
+      "summary": "2 finding(s) after SARIF triage \u2014 top severity critical (AWS access key committed)."
+    }
+  ]
+}
