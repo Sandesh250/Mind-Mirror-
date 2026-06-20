@@ -1,11 +1,12 @@
-"""LLM agent — Groq by default, scenario-aware simulator as fallback.
+"""LLM agent — Nebius Token Factory by default, scenario-aware simulator as fallback.
 
 Flow:
-1. If GROQ_API_KEY is set, call Groq with a JSON-mode prompt. Parse the JSON.
+1. If NEBIUS_API_KEY is set, call Nebius (OpenAI-compatible) with a JSON-mode
+   prompt and parse the JSON.
 2. On any network / parse / timeout failure, fall back to a deterministic
    simulator that returns realistic scenario-aware decisions.
 
-The simulator is also used when GROQ_API_KEY is unset — so the product is
+The simulator is also used when NEBIUS_API_KEY is unset — so the product is
 fully demoable without any setup.
 """
 from __future__ import annotations
@@ -24,9 +25,19 @@ _SYSTEM_PROMPT = (
     "You are MindMirror — an autonomous DevSecOps decision agent. "
     "You receive a detected risk report plus context and must return ONE "
     "of these actions: BLOCK_BUILD, ALERT_TEAM, SUGGEST_FIX, QUARANTINE, "
-    "AUTO_FIX, PASS. You reason briefly — two sentences max. Respond "
-    "ONLY with valid JSON of the exact shape: "
-    '{"action": "...", "reasoning": "...", "confidence": 0.0-1.0}. '
+    "AUTO_FIX, PASS.\n"
+    "Decision policy:\n"
+    "- Reserve BLOCK_BUILD for the most severe cases: exposed secrets, "
+    "critical-severity vulnerabilities, or pushes to main/master.\n"
+    "- For a lower-severity, fixable issue on a feature branch — a "
+    "parameterizable injection, an outdated/vulnerable dependency — prefer "
+    "SUGGEST_FIX or ALERT_TEAM even when blast radius looks high. A separate "
+    "deployment-window engine schedules a safe staged rollout for these, so "
+    "a needless BLOCK_BUILD only halts delivery.\n"
+    "- Weigh the author signal: a senior/tech-lead author on a non-prod "
+    "branch warrants the lighter action.\n"
+    "Reason briefly — two sentences max. Respond ONLY with valid JSON of the "
+    'exact shape: {"action": "...", "reasoning": "...", "confidence": 0.0-1.0}. '
     "Never include prose outside the JSON."
 )
 
@@ -72,20 +83,20 @@ async def decide(
     result: dict | None = None
 
     # Scenario 3 is explicitly the "LLM trap" narrative — the simulator fakes
-    # a fooled LLM so the RL agent's catch is visible in the debate. Real
-    # Groq Llama-3.3-70B sees through the obfuscation, which would silently
-    # break that demo beat; force the simulator path for this scenario only.
+    # a fooled LLM so the RL agent's catch is visible in the debate. A strong
+    # real model sees through the obfuscation, which would silently break that
+    # demo beat; force the simulator path for this scenario only.
     force_simulate = scenario_id == "s3-obfuscated-exec"
 
     if config.LLM_ENABLED and not force_simulate:
         try:
             result = await asyncio.wait_for(
-                _call_groq(risk, blast, blame, graph, branch, author),
+                _call_llm(risk, blast, blame, graph, branch, author),
                 timeout=config.LLM_TIMEOUT_SEC,
             )
-            provider = f"groq/{config.GROQ_MODEL}"
+            provider = f"nebius/{config.NEBIUS_MODEL}"
         except Exception as e:
-            log.warning("Groq call failed, simulating: %s", e)
+            log.warning("Nebius call failed, simulating: %s", e)
             result = None
 
     if result is None:
@@ -93,12 +104,12 @@ async def decide(
         provider = provider if provider != "simulation" else "simulation/rules@v1"
 
     took = int((time.perf_counter() - t0) * 1000)
-    result["time_ms"] = max(result.get("time_ms", took), took if provider.startswith("groq") else 420)
+    result["time_ms"] = max(result.get("time_ms", took), took if provider.startswith("nebius") else 420)
     result["model"] = provider
     # Clamp + guardrails
     result["action"] = _guardrail(result.get("action", "PASS"), risk)
     result["confidence"] = max(0.05, min(0.99, float(result.get("confidence", 0.7))))
-    # Groq can return valid JSON with 'reasoning' missing or non-string;
+    # The model can return valid JSON with 'reasoning' missing or non-string;
     # downstream (arbiter, UI) reads it directly, so guarantee a non-empty
     # string and never surface a Python repr of a list/dict.
     reasoning = result.get("reasoning")
@@ -108,16 +119,16 @@ async def decide(
     return result
 
 
-async def _call_groq(
+async def _call_llm(
     risk: dict, blast: dict, blame: dict, graph: dict, branch: str, author: str
 ) -> dict:
-    """Async wrapper around the synchronous Groq client."""
-    import groq  # imported lazily so missing package never breaks module import
+    """Async wrapper around the synchronous OpenAI-compatible Nebius client."""
+    from openai import OpenAI  # lazy import so a missing package never breaks module load
 
     def _blocking_call() -> dict:
-        client = groq.Groq(api_key=config.GROQ_API_KEY)
+        client = OpenAI(base_url=config.NEBIUS_BASE_URL, api_key=config.NEBIUS_API_KEY)
         resp = client.chat.completions.create(
-            model=config.GROQ_MODEL,
+            model=config.NEBIUS_MODEL,
             temperature=0.1,
             max_tokens=320,
             response_format={"type": "json_object"},

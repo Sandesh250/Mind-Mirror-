@@ -16,9 +16,13 @@ DATA_DIR.mkdir(exist_ok=True)
 load_dotenv(PROJECT_DIR / ".env", override=True)
 load_dotenv(BACKEND_DIR / ".env", override=True)
 
-GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
-LLM_TIMEOUT_SEC = float(os.getenv("LLM_TIMEOUT_SEC", "6"))
+# LLM provider — Nebius Token Factory (OpenAI-compatible API).
+NEBIUS_API_KEY = os.getenv("NEBIUS_API_KEY", "").strip()
+NEBIUS_BASE_URL = os.getenv(
+    "NEBIUS_BASE_URL", "https://api.tokenfactory.nebius.com/v1/"
+).strip()
+NEBIUS_MODEL = os.getenv("NEBIUS_MODEL", "deepseek-ai/DeepSeek-V4-Pro").strip()
+LLM_TIMEOUT_SEC = float(os.getenv("LLM_TIMEOUT_SEC", "20"))
 ALLOWED_ORIGINS = [
     o.strip() for o in os.getenv(
         "ALLOWED_ORIGINS",
@@ -37,7 +41,8 @@ logging.basicConfig(
 )
 log = logging.getLogger("mindmirror")
 
-LLM_ENABLED = bool(GROQ_API_KEY)
+LLM_ENABLED = bool(NEBIUS_API_KEY)
+LLM_PROVIDER = "nebius"
 
 GITHUB_CLIENT_ID = os.getenv("GITHUB_CLIENT_ID", "").strip()
 GITHUB_ENABLED = bool(GITHUB_CLIENT_ID)

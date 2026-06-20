@@ -115,7 +115,7 @@ def health() -> dict:
     return {
         "status": "ok",
         "llm_enabled": config.LLM_ENABLED,
-        "llm_provider": f"groq/{config.GROQ_MODEL}" if config.LLM_ENABLED else "simulation",
+        "llm_provider": f"nebius/{config.NEBIUS_MODEL}" if config.LLM_ENABLED else "simulation",
         "github_enabled": config.GITHUB_ENABLED,
         "time": datetime.utcnow().isoformat() + "Z",
     }
@@ -629,7 +629,7 @@ async def github_ai_exploitation(
             detail={
                 "error": "llm_not_configured",
                 "detail": (
-                    "MindMirror's LLM backend isn't configured. Add GROQ_API_KEY "
+                    "MindMirror's LLM backend isn't configured. Add NEBIUS_API_KEY "
                     "to the backend .env and restart to enable AI exploitation."
                 ),
             },
@@ -637,17 +637,17 @@ async def github_ai_exploitation(
 
     user_prompt = _build_exploit_prompt(body)
     result: dict | None = None
-    model_label = f"groq/{config.GROQ_MODEL}"
+    model_label = f"nebius/{config.NEBIUS_MODEL}"
 
     try:
         import asyncio as _asyncio
 
-        import groq as _groq
+        from openai import OpenAI
 
         def _call() -> dict:
-            client = _groq.Groq(api_key=config.GROQ_API_KEY)
+            client = OpenAI(base_url=config.NEBIUS_BASE_URL, api_key=config.NEBIUS_API_KEY)
             resp = client.chat.completions.create(
-                model=config.GROQ_MODEL,
+                model=config.NEBIUS_MODEL,
                 temperature=0.2,
                 max_tokens=640,
                 response_format={"type": "json_object"},
@@ -663,7 +663,7 @@ async def github_ai_exploitation(
             _asyncio.to_thread(_call), timeout=config.LLM_TIMEOUT_SEC
         )
     except Exception as e:  # noqa: BLE001
-        log.warning("ai-exploitation groq failed: %s", e)
+        log.warning("ai-exploitation nebius failed: %s", e)
         raise HTTPException(
             status_code=502,
             detail={
