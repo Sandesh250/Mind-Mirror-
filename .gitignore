@@ -19,3 +19,7 @@ frontend/dist/
 # IDE
 .vscode/
 .idea/
+
+# backend runtime state (mutated as the app runs); seed scenarios stay tracked
+backend/data/*.json
+!backend/data/scenarios.json
