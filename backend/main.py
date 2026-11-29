@@ -183,7 +183,7 @@ async def _decide(
     graph = ast_parser.build_graph(context_code, risk_result)
 
     # 2. agents
-    rl = rl_agent.decide(risk, blast, blame)
+    rl = rl_agent.decide(risk, blast, blame, branch=branch)
     llm = await llm_agent.decide(
         risk, blast, blame, graph, branch, author, context_code,
         scenario_id=scenario_id,
