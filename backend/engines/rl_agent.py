@@ -1,4 +1,4 @@
-"""Reinforcement Learning agent — tabular Q-learning.
+"""Reinforcement Learning agent — tabular Q-learning over a rule-matrix prior.
 
 State space
 -----------
@@ -24,15 +24,28 @@ Action space (indices map to labels)
   4 → STAGED_DEPLOY
   5 → BLOCK_BUILD
 
+Prior
+-----
+Every decision starts from a deterministic prior, so the agent never has to
+guess: the expert demonstration in _SEED if the state has one, otherwise the
+action the decision matrix (rule_action) returns for the exact input.
+
 Q-table
 -------
-Stored in  backend/data/q_table.json  as a flat dict  "s_key" → [q0..q5].
-On first boot it is seeded from SEED_EXPERIENCES (expert demonstrations that
-encode the same knowledge the old rule table had).  After that every call runs
-one Bellman update so the table keeps improving from live traffic — online RL.
+Stored in  backend/data/q_table.json  as a flat dict  "s_key|prior" → [q0..q5],
+where prior is the index of the prior action.  The bands above are coarser
+than the decision matrix's thresholds, so two inputs can share a state and
+still get different verdicts from the matrix; keeping the prior in the key
+means they never share a row.
 
-The agent uses ε-greedy exploration (ε decays as the table matures) so it
-occasionally tries non-greedy actions to gather experience.
+A row is created on first use with its prior action given a head start, so a
+row that has never been visited returns exactly the prior.  After that every
+call runs one Bellman update so the table keeps improving from live traffic —
+online RL.
+
+Action selection is greedy and deterministic.  Exploration is off by default
+(RL_EXPLORE, see config.py); when on, it adds a learning update for an action
+the agent did not take.  It never changes the action returned.
 """
 from __future__ import annotations
 
@@ -44,6 +57,8 @@ import random
 import time
 from pathlib import Path
 from typing import Any
+
+from .. import config
 
 log = logging.getLogger("mindmirror.rl")
 
@@ -61,16 +76,30 @@ ACTIONS: list[str] = [
 ]
 ACTION_IDX: dict[str, int] = {a: i for i, a in enumerate(ACTIONS)}
 
+# Least → most cautious. Only used to break exact ties between Q-values.
+_CAUTION: dict[str, int] = {
+    a: i
+    for i, a in enumerate(
+        ("PASS", "STAGED_DEPLOY", "AUTO_FIX", "SUGGEST_FIX", "ALERT_TEAM", "BLOCK_BUILD")
+    )
+}
+
 # Hyperparameters
 ALPHA   = 0.15   # learning rate
 GAMMA   = 0.85   # discount factor (episode is 1 step, so this down-weights future a bit)
-EPS_MAX = 0.15   # max exploration rate (new table)
+EPS_MAX = 0.15   # max exploration rate (new table); only used when RL_EXPLORE is on
 EPS_MIN = 0.02   # floor as table matures
 EPS_DECAY_STEPS = 500  # visits to decay over
+PRIOR_Q = 2.0    # head start the prior action gets in a new row
 
 # Q-table path — stored alongside the other data files
 _HERE = Path(__file__).resolve().parent.parent
 Q_TABLE_PATH = _HERE / "data" / "q_table.json"
+
+# Bumped when the row layout changes; a file in any other format is ignored.
+# Format 1 (files with no "format" field) had no priors, so its rows hold
+# whatever a random first action happened to learn.
+TABLE_FORMAT = 2
 
 # ---------------------------------------------------------------------------
 # State discretisation
@@ -152,11 +181,60 @@ def _reward(action: str, risk: dict, blast: dict) -> float:
     return 0.2
 
 # ---------------------------------------------------------------------------
+# Rule-matrix prior
+# ---------------------------------------------------------------------------
+# The deterministic decision matrix this agent replaced. It is the prior for
+# every state without an expert seed, and is usable on its own as the
+# rules-only baseline.
+
+# (risk_min, risk_max, severity) → action; first match wins.
+_DECISION_TABLE: list[tuple[int, int, str, str]] = [
+    (90, 100, "critical", "BLOCK_BUILD"),
+    (80, 100, "high",     "BLOCK_BUILD"),
+    (80, 100, "critical", "BLOCK_BUILD"),
+    (60, 89,  "critical", "BLOCK_BUILD"),
+    (60, 79,  "high",     "ALERT_TEAM"),
+    (40, 59,  "high",     "ALERT_TEAM"),
+    (40, 59,  "medium",   "SUGGEST_FIX"),
+    (25, 39,  "medium",   "SUGGEST_FIX"),
+    (0,  24,  "low",      "PASS"),
+    (0,  39,  "low",      "PASS"),
+]
+
+# Severity floor — applied when no table row matches, so a real issue never
+# silently PASSes just because its additive score falls below every threshold.
+# Anything not listed (low, info) falls through to PASS.
+_SEVERITY_FLOOR: dict[str, str] = {
+    "critical": "ALERT_TEAM",
+    "high": "SUGGEST_FIX",
+    "medium": "SUGGEST_FIX",
+}
+
+def rule_action(risk: dict, blast: dict, blame: dict) -> str:
+    """Action the decision matrix returns for this exact input."""
+    score = min(100, int(risk.get("risk_score", 0)) + int(blame.get("weight", 0)))
+    severity = str(risk.get("severity", "low")).lower()
+
+    action = _SEVERITY_FLOOR.get(severity, "PASS")
+    for rmin, rmax, sev, act in _DECISION_TABLE:
+        if rmin <= score <= rmax and sev == severity:
+            action = act
+            break
+
+    if risk.get("exposed_secrets"):
+        action = "BLOCK_BUILD"
+    if action == "ALERT_TEAM" and blast.get("user_impact_pct", 0) > 75:
+        action = "BLOCK_BUILD"
+    if score >= 85 and action == "SUGGEST_FIX":
+        action = "BLOCK_BUILD"
+    return action
+
+# ---------------------------------------------------------------------------
 # Expert seed experiences
 # ---------------------------------------------------------------------------
 # Each entry: (state_key, optimal_action_index)
-# These encode the same knowledge the old rule matrix had, so the Q-table
-# starts sensible even on the very first request.
+# Expert demonstrations for specific states. Where a state has one, it is that
+# state's prior in place of the rule matrix.
 
 _SEED: list[tuple[str, int]] = [
     # secrets exposed → always BLOCK (regardless of score)
@@ -196,6 +274,14 @@ _SEED: list[tuple[str, int]] = [
     # hotfix / release branch with any severity → conservative
     ("2,2,0,0,0,2", 5), ("1,2,0,0,0,2", 5), ("3,2,0,0,0,2", 5),
 ]
+_SEED_ACTION: dict[str, int] = dict(_SEED)
+
+def _prior(state_key: str, risk: dict, blast: dict, blame: dict) -> tuple[int, str]:
+    """(action index, source) the agent starts from in this state."""
+    seeded = _SEED_ACTION.get(state_key)
+    if seeded is not None:
+        return seeded, "seed"
+    return ACTION_IDX[rule_action(risk, blast, blame)], "rule"
 
 # ---------------------------------------------------------------------------
 # Q-table persistence
@@ -209,7 +295,12 @@ def _load_table() -> tuple[dict[str, list[float]], int]:
     if Q_TABLE_PATH.exists():
         try:
             raw = json.loads(Q_TABLE_PATH.read_text(encoding="utf-8"))
-            return raw.get("q", {}), int(raw.get("visits", 0))
+            if raw.get("format") == TABLE_FORMAT:
+                return raw.get("q", {}), int(raw.get("visits", 0))
+            log.warning(
+                "rl: ignoring %s (table format %r, expected %d); starting from the priors",
+                Q_TABLE_PATH.name, raw.get("format"), TABLE_FORMAT,
+            )
         except Exception:
             pass
     return {}, 0
@@ -217,18 +308,9 @@ def _load_table() -> tuple[dict[str, list[float]], int]:
 def _save_table(q: dict[str, list[float]], visits: int) -> None:
     Q_TABLE_PATH.parent.mkdir(parents=True, exist_ok=True)
     Q_TABLE_PATH.write_text(
-        json.dumps({"q": q, "visits": visits}, separators=(",", ":")),
+        json.dumps({"format": TABLE_FORMAT, "q": q, "visits": visits}, separators=(",", ":")),
         encoding="utf-8",
     )
-
-def _seed_table(q: dict[str, list[float]]) -> None:
-    """Apply expert demonstrations to any unseen state."""
-    for key, opt_idx in _SEED:
-        if key not in q:
-            row = _empty_q()
-            # Give the expert action a head-start of +2.0
-            row[opt_idx] = 2.0
-            q[key] = row
 
 # ---------------------------------------------------------------------------
 # In-process cache (avoid file I/O on every request)
@@ -237,12 +319,18 @@ def _seed_table(q: dict[str, list[float]]) -> None:
 _Q: dict[str, list[float]] = {}
 _VISITS: int = 0
 _DIRTY: bool = False
+_LOADED: bool = False
 
 def _ensure_loaded() -> None:
-    global _Q, _VISITS
-    if not _Q:
+    global _Q, _VISITS, _LOADED
+    if not _LOADED:
         _Q, _VISITS = _load_table()
-        _seed_table(_Q)
+        _LOADED = True
+
+def reset() -> None:
+    """Forget the in-memory table; the next decide() reloads Q_TABLE_PATH."""
+    global _Q, _VISITS, _DIRTY, _LOADED
+    _Q, _VISITS, _DIRTY, _LOADED = {}, 0, False, False
 
 def _persist_if_needed() -> None:
     global _DIRTY
@@ -270,7 +358,7 @@ def _bellman_update(state_key: str, action_idx: int, reward: float) -> None:
     _DIRTY = True
 
 # ---------------------------------------------------------------------------
-# Policy: ε-greedy
+# Policy: greedy, with optional exploration that only learns
 # ---------------------------------------------------------------------------
 
 def _epsilon() -> float:
@@ -278,15 +366,26 @@ def _epsilon() -> float:
     t = min(_VISITS / EPS_DECAY_STEPS, 1.0)
     return EPS_MAX + (EPS_MIN - EPS_MAX) * t
 
-def _greedy_action(state_key: str) -> tuple[int, bool]:
-    """Return (action_index, was_greedy)."""
-    row = _Q.get(state_key, _empty_q())
-    if random.random() < _epsilon():
-        return random.randrange(len(ACTIONS)), False
-    # argmax — break ties randomly
-    max_q = max(row)
-    bests = [i for i, v in enumerate(row) if v == max_q]
-    return random.choice(bests), True
+def _greedy_action(row: list[float], prior_idx: int) -> int:
+    """Index of the highest-valued action.
+
+    Exact ties go to the prior when it is among them, otherwise to the tied
+    action closest to the prior in caution, the more cautious one first.
+    """
+    best = max(row)
+    tied = [i for i, v in enumerate(row) if v == best]
+    if prior_idx in tied:
+        return prior_idx
+    home = _CAUTION[ACTIONS[prior_idx]]
+    return min(tied, key=lambda i: (abs(_CAUTION[ACTIONS[i]] - home), -_CAUTION[ACTIONS[i]]))
+
+def _enforce_overrides(action: str, risk: dict, blast: dict) -> str:
+    """Hard safety overrides (non-negotiable, never learned away)."""
+    if risk.get("exposed_secrets"):
+        return "BLOCK_BUILD"
+    if action == "ALERT_TEAM" and blast.get("user_impact_pct", 0) > 75:
+        return "BLOCK_BUILD"
+    return action
 
 # ---------------------------------------------------------------------------
 # Public API — same contract as the old rule-based decide()
@@ -302,28 +401,35 @@ def decide(
 
     Compatible drop-in for the old deterministic rl_agent.decide(risk, blast, blame).
     """
-    global _VISITS, _DIRTY
+    global _VISITS
 
     t0 = time.perf_counter()
     _ensure_loaded()
 
     state_key = _state_key(risk, blast, blame, branch)
+    prior_idx, prior_source = _prior(state_key, risk, blast, blame)
+    row_key = f"{state_key}|{prior_idx}"
+    row = _Q.get(row_key)
+    if row is None:
+        # First use of this row: start from the prior, not from zeros.
+        row = _empty_q()
+        row[prior_idx] = PRIOR_Q
+        _Q[row_key] = row
 
-    # --- pick action ---
-    action_idx, greedy = _greedy_action(state_key)
-    action = ACTIONS[action_idx]
+    # --- pick action: greedy, then the hard safety overrides ---
+    learned = ACTIONS[_greedy_action(row, prior_idx)]
+    action = _enforce_overrides(learned, risk, blast)
+    action_idx = ACTION_IDX[action]
 
-    # Hard safety overrides (non-negotiable, never learned away)
-    if risk.get("exposed_secrets"):
-        action = "BLOCK_BUILD"
-        action_idx = ACTION_IDX["BLOCK_BUILD"]
-    if blast.get("user_impact_pct", 0) > 75 and action == "ALERT_TEAM":
-        action = "BLOCK_BUILD"
-        action_idx = ACTION_IDX["BLOCK_BUILD"]
+    # --- online Bellman update for the action taken ---
+    _bellman_update(row_key, action_idx, _reward(action, risk, blast))
 
-    # --- online Bellman update ---
-    r = _reward(action, risk, blast)
-    _bellman_update(state_key, action_idx, r)
+    # --- optional exploration: learn about one other action without taking it ---
+    if config.RL_EXPLORE and random.random() < _epsilon():
+        other = _enforce_overrides(random.choice(ACTIONS), risk, blast)
+        if other != action:
+            _bellman_update(row_key, ACTION_IDX[other], _reward(other, risk, blast))
+
     _VISITS += 1
 
     # Persist asynchronously every 10 visits (avoid blocking the request)
@@ -333,17 +439,19 @@ def decide(
     took = max(1, int((time.perf_counter() - t0) * 1000))
 
     # Build human-readable reasoning
-    q_row   = _Q.get(state_key, _empty_q())
-    q_val   = q_row[action_idx]
+    q_val   = row[action_idx]
     conf    = _confidence(action, q_val, risk)
-    explore_note = "" if greedy else " [explored]"
 
     reason_parts: list[str] = [
         f"Q-state ({state_key})",
+        f"{prior_source} prior {ACTIONS[prior_idx]}",
         f"Q-value {q_val:.3f}",
         f"visits {_VISITS}",
-        f"ε={_epsilon():.3f}{explore_note}",
     ]
+    if learned != ACTIONS[prior_idx]:
+        reason_parts.append(f"learned {learned} over the prior")
+    if config.RL_EXPLORE:
+        reason_parts.append(f"ε={_epsilon():.3f} (learning only)")
     if risk.get("exposed_secrets"):
         reason_parts.append("secrets exposed → hard BLOCK override")
     if blast.get("user_impact_pct", 0) > 75:

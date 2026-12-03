@@ -44,5 +44,10 @@ log = logging.getLogger("mindmirror")
 LLM_ENABLED = bool(NEBIUS_API_KEY)
 LLM_PROVIDER = "nebius"
 
+# RL agent exploration. Off unless explicitly enabled: the agent always returns
+# its best-known action. When on, it also learns about actions it did not take,
+# so over time its reward function, not the decision matrix, shapes the policy.
+RL_EXPLORE = os.getenv("RL_EXPLORE", "").strip().lower() in {"1", "true", "yes", "on"}
+
 GITHUB_CLIENT_ID = os.getenv("GITHUB_CLIENT_ID", "").strip()
 GITHUB_ENABLED = bool(GITHUB_CLIENT_ID)
