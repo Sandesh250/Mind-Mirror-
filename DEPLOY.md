@@ -7,7 +7,8 @@ Takes about 5–7 minutes of clicking.
 
 - A GitHub account
 - A Render account (free — [render.com/register](https://render.com/register))
-- Your Groq key (`GROQ_API_KEY`) — the one already in your local `.env`
+- Your Anthropic API key (`ANTHROPIC_API_KEY`) — the one in your local `.env`.
+  Without it the app still deploys and the LLM agent runs in simulation mode.
 
 The repo already has the two files Render needs: `Dockerfile` and
 `render.yaml`. You won't touch them.
@@ -30,7 +31,7 @@ git push -u origin main
 ```
 
 > **Important:** your `.env` file is already listed in `.gitignore` — your
-> Groq key is not pushed. If you're paranoid, double-check with `git status`
+> API key is not pushed. If you're paranoid, double-check with `git status`
 > before the first commit that `.env` is not staged.
 
 ## 2. Deploy on Render
@@ -42,7 +43,7 @@ git push -u origin main
 4. Render reads `render.yaml`, finds the `mindmirror` service, and shows a
    summary. Click **Apply**.
 5. On the first build Render will prompt for any secret-marked env vars.
-   Paste your `GROQ_API_KEY` value when it asks. That's the only secret.
+   Paste your `ANTHROPIC_API_KEY` value when it asks. That's the only secret.
 6. Click **Create resources**. Render starts the build — it will build the
    Docker image, install Python and Node deps, build the React bundle, and
    launch uvicorn.
@@ -70,11 +71,11 @@ https://mindmirror-<random-suffix>.onrender.com
   $7/mo Starter tier keeps it warm.
 - Every new commit on `main` re-deploys automatically (that's what
   `autoDeploy: true` in `render.yaml` does).
-- To rotate the Groq key: **Dashboard → your service → Environment → edit
-  `GROQ_API_KEY`**. Render will redeploy.
+- To rotate the API key: **Dashboard → your service → Environment → edit
+  `ANTHROPIC_API_KEY`**. Render will redeploy.
 - To run it locally the same way it runs on Render:
   ```bash
   docker build -t mindmirror .
-  docker run -e GROQ_API_KEY=gsk_... -p 8000:8000 mindmirror
+  docker run -e ANTHROPIC_API_KEY -p 8000:8000 mindmirror   # passes the key from your shell
   # → http://localhost:8000
   ```

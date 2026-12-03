@@ -17,7 +17,7 @@ export function AgentPanel({ rl, llm, provider }: { rl: AgentDecision; llm: Agen
       <motion.div variants={fadeUp}>
         <AgentCard
           title="RL agent"
-          subtitle="decision matrix · deterministic"
+          subtitle="Q-learning · rule-matrix prior"
           icon={<Zap className="w-4 h-4" strokeWidth={1.75} />}
           decision={rl}
           flavour="rl"
@@ -26,7 +26,7 @@ export function AgentPanel({ rl, llm, provider }: { rl: AgentDecision; llm: Agen
       <motion.div variants={fadeUp}>
         <AgentCard
           title="LLM agent"
-          subtitle={provider.startsWith("groq") ? `Groq · ${provider.split("/")[1] ?? "llama-3.3"}` : "simulation · scenario-aware"}
+          subtitle={provider.startsWith("anthropic/") ? `Claude · ${provider.slice("anthropic/".length)}` : "simulation · scenario-aware"}
           icon={<Brain className="w-4 h-4" strokeWidth={1.75} />}
           decision={llm}
           flavour="llm"

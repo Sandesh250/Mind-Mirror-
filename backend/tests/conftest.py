@@ -1,4 +1,5 @@
-"""Shared test setup: keep runtime state out of backend/data/.
+"""Shared test setup: keep runtime state out of backend/data/, and keep tests
+off the paid LLM.
 
 The app persists its debt counter, blame log, decision history and Q-table as
 JSON files under backend/data/. Tests point all four at a temporary directory,
@@ -8,6 +9,7 @@ tree.
 from __future__ import annotations
 
 import atexit
+import os
 import tempfile
 from pathlib import Path
 
@@ -35,3 +37,11 @@ _use_state_dir(setattr, Path(_collection_dir.name))
 def isolated_state(tmp_path, monkeypatch):
     """Give each test its own empty state directory and a fresh Q-table."""
     _use_state_dir(monkeypatch.setattr, tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def simulated_llm(monkeypatch):
+    """Answer with the simulator, so tests cost nothing and need no key or
+    network even when .env holds one. MINDMIRROR_LIVE_LLM=1 calls Claude."""
+    if os.getenv("MINDMIRROR_LIVE_LLM", "").strip() != "1":
+        monkeypatch.setattr(config, "LLM_ENABLED", False)

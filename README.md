@@ -4,15 +4,16 @@
 
 A production-grade prototype built by **Team Resolute
 Resolvers** (S Dheeran · Sandesh S Patrot · Roshan George · Revanth Vishnu
-Reddy C B). It runs a dual-agent decision pipeline (RL-style rule agent +
-contextual LLM agent), a live arbiter debate when they disagree, blast-radius
+Reddy C B). It runs a dual-agent decision pipeline (a Q-learning agent that
+starts from a rule matrix + a contextual LLM agent), a live arbiter debate when
+they disagree, blast-radius
 prediction, deadline-aware deployment windows, pre-armed rollback plans, and
 persistent risk-debt tracking — all behind a single React Flow dashboard.
 
 ## Stack at a glance
 
-- **Backend** — FastAPI · Python 3.10+ · Groq (`llama-3.3-70b-versatile`) with
-  a scenario-aware simulator as fallback.
+- **Backend** — FastAPI · Python 3.10+ · Claude (`claude-opus-5-5`, via the
+  Anthropic API) with a scenario-aware simulator as fallback.
 - **Frontend** — React 18 · Vite · TypeScript · Tailwind (wired to the
   Dheeran Design System tokens) · ReactFlow · Framer Motion · Lucide icons.
 - **Zero hard deps.** No bandit, no semgrep, no Docker — the risk engine is a
@@ -31,9 +32,10 @@ cd mindmirror
 npm run setup                 # Windows
 # or:  npm run setup:posix    # macOS / Linux
 
-# 3. (Optional) Point at Groq for real LLM reasoning.
+# 3. (Optional) Use Claude for real LLM reasoning.
 cp .env.example .env
-# paste your free key from console.groq.com into GROQ_API_KEY
+# then either sign in with `ant auth login` and set LLM_ENABLED=true in .env,
+# or paste a Claude Console API key into ANTHROPIC_API_KEY
 
 # 4. Boot backend + frontend together.
 npm run dev
@@ -43,8 +45,9 @@ The app is served at **http://localhost:5173**. The API lives at
 `http://localhost:8000/api/*` and Vite proxies `/api/*` through transparently
 so the frontend works the same in dev and production.
 
-If you don't set `GROQ_API_KEY`, the LLM agent simulates scenario-faithful
-responses — you can demo the product with zero external dependencies.
+Without Claude credentials, the LLM agent simulates scenario-faithful
+responses — you can demo the product with zero external dependencies. Every
+decision says which one answered: `anthropic/<model>` or `simulation/rules@v1`.
 
 ### Running a quick scenario sanity check
 
@@ -129,8 +132,8 @@ mindmirror/
 │   │   ├── risk_engine.py        pure-Python OWASP-style scanner
 │   │   ├── ast_parser.py         AST → 5-layer flow graph
 │   │   ├── blast_radius.py       service dependency graph + impact
-│   │   ├── rl_agent.py           deterministic decision matrix
-│   │   ├── llm_agent.py          Groq + scenario-aware simulator fallback
+│   │   ├── rl_agent.py           Q-learning agent over a rule-matrix prior
+│   │   ├── llm_agent.py          Claude + scenario-aware simulator fallback
 │   │   ├── arbiter.py            conflict detection + debate transcript
 │   │   ├── deploy_window.py      tight vs comfortable mode
 │   │   ├── rollback.py           pre-armed rollback plan generator
@@ -165,8 +168,8 @@ Code push
   → Blast radius              (affected services, % sessions, recovery ETA)
   → Blame intel               (author/repo/vuln history — adds weight)
   → Parallel:
-       RL agent               (deterministic rule matrix, 3 ms)
-       LLM agent              (Groq JSON mode, 1.2 s — or simulator)
+       RL agent               (Q-learning over a rule-matrix prior, ~1 ms)
+       LLM agent              (Claude, structured JSON output — or simulator)
   → Arbiter                   (conflict? run debate; produce transcript)
   → Deployment window engine  (tight < 2h ▸ auto-fix/block; else ▸ canary)
   → Final action              (BLOCK · ALERT · SUGGEST_FIX · AUTO_FIX · QUARANTINE · STAGED_DEPLOY · NEGOTIATE_WINDOW · PASS)
@@ -182,7 +185,7 @@ Every checkpoint is a JSON payload. Every decision is auditable end to end.
 - **Vercel / Netlify for the frontend** — build with `npm run build`, publish
   `frontend/dist`. Set `VITE_API_BASE` at build time if your backend lives on
   a different origin, and use Vercel rewrites to proxy `/api/*`.
-- **Fly / Railway / Render for the backend** — add `GROQ_API_KEY` as a secret,
+- **Fly / Railway / Render for the backend** — add `ANTHROPIC_API_KEY` as a secret,
   expose port 8000. The Dockerfile-less `npm run start` works fine on any
   Python 3.10+ host.
 - **Single-container** — `npm run build && npm run start`. Uvicorn serves the
