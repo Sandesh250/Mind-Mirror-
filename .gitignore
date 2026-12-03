@@ -24,3 +24,6 @@ frontend/dist/
 # backend runtime state (mutated as the app runs); seed scenarios stay tracked
 backend/data/*.json
 !backend/data/scenarios.json
+
+# evaluation: downloaded dataset files
+eval/.cache/
