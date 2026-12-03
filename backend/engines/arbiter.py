@@ -1,4 +1,9 @@
-"""Arbiter — detects RL/LLM conflict and produces the debate transcript."""
+"""Arbiter — detects RL-agent/LLM conflict and produces the debate transcript.
+
+The 'RL' agent is now a tabular Q-learning agent (rl_agent.py) rather than a
+hard-coded rule matrix.  The arbiter contract is unchanged: it receives the
+same wire-shape dict from rl_agent.decide() and resolves conflicts with LLM.
+"""
 from __future__ import annotations
 
 # Sensitive-keyword markers reconstructed at import to avoid tripping
