@@ -1,15 +1,15 @@
-"""SARIF triage test — pure ingest assertions + live end-to-end via :8000.
+"""SARIF triage test — pure ingest assertions + end-to-end through the API.
 
-Run:  uv run python backend/tests/test_sarif.py   (backend must be on :8000)
+Run:  pytest backend/tests/test_sarif.py   (or: python -m backend.tests.test_sarif)
 """
 from __future__ import annotations
 
 import json
-import sys
 
-import httpx
+from fastapi.testclient import TestClient
 
 from backend.engines import sarif_ingest
+from backend.main import app
 
 # Fixture: 1 secret + an exact duplicate of it + 1 SQL finding + 1 suppressed.
 # Expect: ingested=4, duplicates=1, suppressed=1, kept=2, exposed_secrets=True.
@@ -50,7 +50,7 @@ _SARIF = json.dumps({
 })
 
 
-def test_pure_ingest() -> int:
+def test_pure_ingest() -> None:
     risk, triage, _ctx = sarif_ingest.ingest(_SARIF)
     checks = {
         "tool": triage["tool"] == "Trufflehog",
@@ -65,10 +65,10 @@ def test_pure_ingest() -> int:
     print(f"[pure ] triage={triage} severity={risk.severity} score={risk.risk_score}")
     for k in fails:
         print(f"  FAIL: {k}")
-    return len(fails)
+    assert not fails, f"failed checks: {fails}"
 
 
-def test_edges() -> int:
+def test_edges() -> None:
     """Regression tests for the triage hardening fixes (#1-#4)."""
     doc = {
         "version": "2.1.0",
@@ -112,20 +112,15 @@ def test_edges() -> int:
           f"iam_category={iam.category if iam else None}")
     for k in fails:
         print(f"  FAIL: {k}")
-    return len(fails)
+    assert not fails, f"failed checks: {fails}"
 
 
-def test_live() -> int:
-    try:
-        r = httpx.post(
-            "http://127.0.0.1:8000/api/analyze/sarif",
-            json={"sarif_json": _SARIF, "author": "dev", "branch": "feature/x", "repo": "acme/api"},
-            timeout=20.0,
-        )
-        r.raise_for_status()
-    except httpx.HTTPError as e:
-        print(f"[live ] backend not reachable / error: {e}")
-        return 1
+def test_endpoint() -> None:
+    r = TestClient(app).post(
+        "/api/analyze/sarif",
+        json={"sarif_json": _SARIF, "author": "dev", "branch": "feature/x", "repo": "acme/api"},
+    )
+    assert r.status_code == 200, r.text
     body = r.json()
     checks = {
         "final_action==BLOCK_BUILD": body["final_action"] == "BLOCK_BUILD",
@@ -134,14 +129,15 @@ def test_live() -> int:
         "transcript==3": len(body["debate"]["transcript"]) == 3,
     }
     fails = [k for k, ok in checks.items() if not ok]
-    print(f"[live ] final={body['final_action']} triage={body['triage']} "
+    print(f"[api  ] final={body['final_action']} triage={body['triage']} "
           f"rl={body['rl']['action']} llm={body['llm']['action']}")
     for k in fails:
         print(f"  FAIL: {k}")
-    return len(fails)
+    assert not fails, f"failed checks: {fails}"
 
 
 if __name__ == "__main__":
-    fails = test_pure_ingest() + test_edges() + test_live()
-    print("\n" + ("OK" if fails == 0 else f"{fails} FAILED"))
-    sys.exit(1 if fails else 0)
+    test_pure_ingest()
+    test_edges()
+    test_endpoint()
+    print("\nOK")

@@ -1,6 +1,6 @@
 # Render Blueprint — auto-provisions the MindMirror web service.
 # After you connect your GitHub repo, Render reads this file and creates
-# the service. Set GROQ_API_KEY as a secret in the Render dashboard; all
+# the service. Set ANTHROPIC_API_KEY as a secret in the Render dashboard; all
 # other values are baked in here.
 services:
   - type: web
@@ -10,12 +10,14 @@ services:
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
-      - key: GROQ_API_KEY
+      - key: ANTHROPIC_API_KEY
         sync: false            # secret — set via Render dashboard
-      - key: GROQ_MODEL
-        value: llama-3.3-70b-versatile
+      - key: LLM_MODEL
+        value: claude-opus-5-5
+      - key: LLM_EFFORT
+        value: low
       - key: LLM_TIMEOUT_SEC
-        value: "6"
+        value: "20"
       - key: LOG_LEVEL
         value: INFO
       - key: ALLOWED_ORIGINS

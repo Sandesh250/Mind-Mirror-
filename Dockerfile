@@ -1,5 +1,5 @@
 # ────────────────────────────────────────────────────────────────
-# MindMirror · single-container build (SPA + FastAPI + Groq)
+# MindMirror · single-container build (SPA + FastAPI + Claude)
 # ────────────────────────────────────────────────────────────────
 
 # Stage 1 — build the frontend.
