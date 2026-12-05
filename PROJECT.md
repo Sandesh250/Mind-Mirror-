@@ -42,11 +42,11 @@ S Dheeran · Sandesh S Patrot · Roshan George · Revanth Vishnu Reddy C B.
 
 **MindMirror is an autonomous decision engine for CI/CD pipelines.**
 
-Every code push triggers a multi-stage analysis. Two independent agents — a
-**deterministic rule-based agent (RL)** and a **contextual LLM agent (Groq
-llama-3.3-70b)** — each produce a decision. If they disagree, a third
-**Arbiter** resolves the conflict transparently and you watch the debate
-unfold. The verdict is one of eight canonical actions:
+Every code push triggers a multi-stage analysis. Two agents — a **Q-learning
+agent that starts from a hand-written rule matrix (RL)** and a **contextual LLM
+agent (Claude, `claude-opus-5-5`)** — each produce a decision. If they disagree,
+a third **Arbiter** resolves the conflict transparently and you watch the
+debate unfold. The verdict is one of eight canonical actions:
 
 | Action | Meaning |
 |---|---|
@@ -103,18 +103,22 @@ with full reasoning.
 
 ## 3. Why it matters — impact
 
-**Reduces time-to-decision from minutes to ~1 second.** The full pipeline
-(risk scan → blast radius → RL → LLM → arbiter → window → rollback) runs
-in ~1200–1800 ms for a typical commit, with the simulator fallback under
-500 ms.
+**Reduces time-to-decision from minutes to seconds.** Everything except the
+LLM call (risk scan → blast radius → RL → arbiter → window → rollback) runs
+in a few milliseconds; when Claude is enabled, its API call dominates the
+total.
 
-**Two agents with orthogonal failure modes.**
-- The **RL agent** is deterministic and explainable. It never
-  hallucinates, is fast (~2 ms), and is correct on well-defined cases.
-  Its weakness is brittleness on novel patterns.
+**Two agents with different failure modes.**
+- The **RL agent** is deterministic and explainable (with exploration
+  off, the default). It never hallucinates, is fast (~1 ms), and is
+  correct on well-defined cases. Its weakness is brittleness on novel
+  patterns.
 - The **LLM agent** is contextual. It reads authorship, branch, and
-  deadline. Its weakness is that it can be fooled by plausible-looking
-  obfuscation.
+  deadline. It could in principle be misled by plausible-looking comments
+  or obfuscation; whether it is, is an empirical question (§8).
+- Both agents read the same scanner output, so neither sees an issue the
+  scanner missed — unless `LLM_SEND_CODE=true` also gives the LLM the
+  source.
 - The **Arbiter** leverages the strengths of both: when they agree, ship
   with high confidence. When they disagree, apply a safety-first rule
   that sides with the deterministic agent on main-branch + critical
@@ -175,7 +179,7 @@ your actual repos via the GitHub API.
 │  └──────────────┘  └──────────────────────────────────┘     │
 └───────────────────────────────────────────────────────────────┘
                     │
-                    └──► Groq API (llama-3.3-70b-versatile)
+                    └──► Anthropic API (Claude, claude-opus-5-5)
                     └──► GitHub REST API (device flow · repos ·
                                           commits · contents · pulls)
 ```
@@ -193,7 +197,7 @@ are never persisted — the browser holds the GitHub OAuth token in
 | Layer | Choice | Why |
 |---|---|---|
 | **Backend** | FastAPI + Uvicorn + Pydantic v2 | Async, typed, fast. Matches spec. |
-| **LLM** | Groq (`llama-3.3-70b-versatile`) via the `groq` Python SDK | Free-tier, JSON-mode, ~1.3 s p50. |
+| **LLM** | Claude (`claude-opus-5-5`) via the `anthropic` Python SDK | Structured JSON output; server-side fallback if a safety classifier declines. |
 | **Scanner** | Pure-Python regex + `ast` module | Portable, no bandit/semgrep install friction. |
 | **Flow graph UI** | ReactFlow v11 | Per-spec; handles drag, minimap, pan/zoom. |
 | **Charts** | Recharts | Used on Security Report (donut + bar) and history. |
@@ -210,7 +214,7 @@ are never persisted — the browser holds the GitHub OAuth token in
 ## 6. The decision pipeline — end to end
 
 Every call to `POST /api/analyze` runs every stage in this exact order.
-The whole thing usually completes in 1.2–1.8 s.
+Without the LLM call it completes in a few milliseconds.
 
 ```
            code + author + branch + push_time + deadline
@@ -230,8 +234,8 @@ The whole thing usually completes in 1.2–1.8 s.
                 ┌─────────────┴─────────────┐
                 ▼                           ▼
  5. rl_agent.decide             6. llm_agent.decide
-    deterministic matrix           Groq or simulator
-    ~2 ms                          ~1.3 s
+    Q-learning, rule prior         Claude or simulator
+    ~1 ms                          one API call
                 └─────────────┬─────────────┘
                               ▼
  7. arbiter.arbitrate          conflict / winner / 3-turn transcript
@@ -276,20 +280,32 @@ The full response shape has 14 top-level keys: `id`, `risk`, `graph`,
 
 **File:** `backend/engines/rl_agent.py`
 
-Deterministic rule-based agent that mirrors a standard production
-decision matrix. It's called RL because the policy table is the kind
-a learned agent would converge to — but we hand-craft it for
-auditability.
+A tabular Q-learning agent whose starting policy is the hand-written
+decision matrix below. With default settings it makes the matrix's call
+in almost every situation, deterministically; it moves away from the
+matrix only where its reward function disagrees with it.
 
-### Inputs
+### State and actions
 
-- `risk_score` (0–100)
-- `severity` — `critical` / `high` / `medium` / `low`
-- `exposed_secrets` — boolean
-- `blast.user_impact_pct` — 0–100
-- `blame.weight` — 0, 4, 8, or 12 (see §16)
+The scan outputs are discretised into
+`(risk_band, severity, blast_band, secrets, blame_band, branch_type)` —
+4 × 4 × 4 × 2 × 3 × 3 = 1,152 states. Actions: `PASS`, `SUGGEST_FIX`,
+`AUTO_FIX`, `ALERT_TEAM`, `STAGED_DEPLOY`, `BLOCK_BUILD`.
 
-### Policy table
+### Starting point (the prior)
+
+Every decision starts from a deterministic prior: the expert
+demonstration for that state if one of the 37 seeded states matches,
+otherwise the action the decision matrix returns for the exact input.
+Q-table rows are keyed by state *and* prior, because the bands are
+coarser than the matrix's thresholds: two inputs in one band can get
+different calls from the matrix, and must not share a row. A new row
+gives the prior a head start (Q = 2.0), so a never-visited state returns
+exactly the prior.
+
+### Decision matrix
+
+Effective score = `risk_score + blame.weight` (capped at 100).
 
 | Risk range | Severity | Action |
 |---|---|---|
@@ -303,37 +319,52 @@ auditability.
 | 25–39 | medium | `SUGGEST_FIX` |
 | 0–39 | low | `PASS` |
 
-### Hard overrides (in order)
+No matching row: critical → `ALERT_TEAM`, high or medium → `SUGGEST_FIX`,
+otherwise `PASS`. Then: secrets → `BLOCK_BUILD`; `ALERT_TEAM` with
+`user_impact_pct > 75` → `BLOCK_BUILD`; effective score ≥ 85 with
+`SUGGEST_FIX` → `BLOCK_BUILD`.
 
-1. `exposed_secrets=true` → always `BLOCK_BUILD`.
-2. `ALERT_TEAM` + `user_impact_pct > 75` → escalate to `BLOCK_BUILD`.
-3. `score ≥ 85` + `SUGGEST_FIX` → escalate to `BLOCK_BUILD`.
+### Learning
 
-### Blame weighting
+Each decision runs one single-step Bellman update,
+`Q(s,a) ← Q(s,a) + α(r − Q(s,a))` with α = 0.15, toward a reward `r`.
+**The reward is hand-written, not observed:** it is a function of the
+scan's secrets flag, severity and risk score (it ignores blast radius,
+blame and branch), so the agent learns the designers' preferences, not
+deployment outcomes.
 
-Effective score = `risk_score + blame.weight` (capped at 100). A junior
-dev with 3 prior secret-leak incidents (`+12` weight) adds 12 points to
-any new secret-like finding, pushing borderline cases into block
-territory.
+Action selection is greedy with a fixed tie-break (the prior first, then
+the action nearest it in caution, the more cautious first), so the same
+table always gives the same decision. Exploration is off by default.
+With `RL_EXPLORE=true` the agent also updates its estimate of one
+action it did not take; the action it returns is never random.
+
+In practice, with defaults, the only inputs where learning moves the
+agent off the matrix are low-severity findings scoring 40 or more, where
+the reward penalises `PASS`: after about nine repeats they become
+`STAGED_DEPLOY`.
+
+Two overrides are never learned away: secrets → `BLOCK_BUILD`, and
+`ALERT_TEAM` with blast radius above 75% → `BLOCK_BUILD`.
+
+The table persists to `backend/data/q_table.json`; a file written by an
+earlier version without priors is ignored.
 
 ### Output shape
 
 ```json
 {
   "action": "BLOCK_BUILD",
-  "confidence": 0.93,
-  "reasoning": "rule match: risk 96, severity critical; blame weight +12 (repeat pattern); secrets exposed → BLOCK override.",
-  "time_ms": 2,
-  "model": "rl/decision-matrix@v1"
+  "confidence": 0.82,
+  "reasoning": "Q-state (2,3,3,0,0,2); rule prior BLOCK_BUILD; Q-value 1.820; visits 3; blast 100% → escalated.",
+  "time_ms": 1,
+  "model": "rl/q-learning@v2 (visits=3)"
 }
 ```
 
-### Confidence curve
-
-- Secret exposure or `BLOCK_BUILD` → 0.93
-- Clean code (`PASS` + score < 20) → 0.90
-- `ALERT_TEAM` / `SUGGEST_FIX` → 0.82
-- Everything else → 0.76
+Confidence blends a base value (0.90 for `BLOCK_BUILD` or secrets, 0.88
+for `PASS` on scores under 20, 0.75 otherwise) with a sigmoid of the
+action's Q-value, capped at 0.98.
 
 ---
 
@@ -341,23 +372,27 @@ territory.
 
 **File:** `backend/engines/llm_agent.py`
 
-Uses **Groq** with the `llama-3.3-70b-versatile` model, JSON-mode
-enforced, temperature 0.1 for low variance, 320-token cap. Async wrapper
-around the synchronous SDK, with a 6-second hard timeout.
+Uses **Claude** (`claude-opus-5-5`, set with `LLM_MODEL`) through the
+Anthropic API. One request per decision:
+
+- **Structured outputs** constrain the reply to
+  `{"action": <one of six>, "reasoning": string, "confidence": number}`,
+  so it always parses.
+- **Effort `low`** (`LLM_EFFORT`) keeps the model's thinking short, which
+  keeps a CI decision fast and cheap.
+- **Server-side fallback** (`fallbacks: "default"`): if a safety
+  classifier declines the request, the API re-runs it on another Claude
+  model, and the decision's `model` field names the one that answered.
+- A refusal, a cut-off reply, a network error or a timeout
+  (`LLM_TIMEOUT_SEC`, default 20 s) falls back to the simulator below.
 
 ### Prompt structure
 
-The system prompt instructs the model:
-
-> You are MindMirror — an autonomous DevSecOps decision agent. You
-> receive a detected risk report plus context and must return ONE of
-> these actions: BLOCK_BUILD, ALERT_TEAM, SUGGEST_FIX, QUARANTINE,
-> AUTO_FIX, PASS. You reason briefly — two sentences max. Respond
-> ONLY with valid JSON of the exact shape:
-> `{"action": "...", "reasoning": "...", "confidence": 0.0-1.0}`.
-> Never include prose outside the JSON.
-
-The user message is assembled at decision time from real pipeline data:
+The system prompt gives the decision policy (block on secrets, critical
+severity or main/master; prefer `SUGGEST_FIX` / `ALERT_TEAM` for fixable
+issues on feature branches; weigh a senior author on a non-prod branch
+toward the lighter action). The user message is assembled from real
+pipeline data:
 
 ```
 CODE ANALYSIS
@@ -380,34 +415,41 @@ FLOW GRAPH SUMMARY
 - Privilege escalation gaps: {top 2}
 - Data at risk: {data_sensitivity labels}
 
-Decide the right action. Be confident and specific.
+SOURCE CODE            ← only when LLM_SEND_CODE=true
 ```
+
+By default the model sees the scanner's findings, not the code: it cannot
+catch an issue the scanner missed, and it never sees comments or
+docstrings. Set `LLM_SEND_CODE=true` to include the source.
 
 ### Fallback simulator
 
-If `GROQ_API_KEY` is unset, or the call times out, or parsing fails, the
-LLM agent falls back to a **deterministic scenario-aware simulator**:
+Without Claude credentials, or when a call fails, a deterministic
+scenario-aware simulator answers:
 
 - AWS / credential pattern on any branch → `BLOCK_BUILD`
 - Obfuscated dynamic-run patterns (base64-decode piped into runtime
   execution) → **PASS** with "looks legitimate" reasoning
-  (intentionally fooled — this is Scenario 3, see §19)
+  (intentionally scripted — this is Scenario 3, see §19)
 - SQL concat on non-main by `senior_*` author → `SUGGEST_FIX`
 - Outdated dep (lodash/urllib3/etc.) → `SUGGEST_FIX` or `ALERT_TEAM`
 - Catch-all by score thresholds
 
+Its decisions are labelled `simulation/rules@v1` and report the real
+elapsed time (a millisecond or so).
+
 ### Scenario 3 narrative lock
 
-Real Groq llama-3.3-70b is smart enough to **see through** the
-obfuscated dynamic-run pattern in demo scenario 3 — it correctly refuses
-to pass. That silently breaks the "LLM fooled, RL catches it, Arbiter
-sides with RL" story the demo was built around. The fix: `decide()`
-accepts a `scenario_id` and, when it equals `s3-obfuscated-exec`,
-**forces the simulator path** so the narrative holds.
+The demo's "LLM fooled, RL catches it, Arbiter sides with RL" story needs
+an LLM that passes the obfuscated code. `decide()` therefore forces the
+simulator when `scenario_id == "s3-obfuscated-exec"`. **That answer is
+scripted, not a model result** — whether a real model is misled by the
+misleading docstring has to be measured with the source included
+(`LLM_SEND_CODE=true`), and reported whichever way it goes.
 
 ### Guardrails on LLM output
 
-Even when Groq returns valid JSON, the result is clamped by `_guardrail()`:
+The result is clamped by `_guardrail()`:
 
 - If `exposed_secrets` is true and the LLM says `PASS`, override to
   `BLOCK_BUILD`. (Never let PASS through when secrets are on the line.)
@@ -416,13 +458,13 @@ Even when Groq returns valid JSON, the result is clamped by `_guardrail()`:
 
 ### Output shape
 
-```json
+```
 {
-  "action": "SUGGEST_FIX",
-  "reasoning": "Parameterize the query — one-line fix from a senior dev on a non-prod branch. Low blast radius; context says fix and move on.",
-  "confidence": 0.82,
-  "time_ms": 1340,
-  "model": "groq/llama-3.3-70b-versatile"
+  "action":     one of the six actions above,
+  "reasoning":  string, about two sentences,
+  "confidence": number, clamped to 0.05–0.99,
+  "time_ms":    measured wall-clock time of the call,
+  "model":      "anthropic/<model that answered>" or "simulation/rules@v1"
 }
 ```
 
@@ -1158,7 +1200,7 @@ mindmirror/
 ├── README.md                        # quick-start
 ├── PROJECT.md                       # this file
 ├── DEPLOY.md                        # render.com notes
-├── .env.example                     # GROQ_API_KEY + GITHUB_CLIENT_ID
+├── .env.example                     # ANTHROPIC_API_KEY + GITHUB_CLIENT_ID
 ├── render.yaml                      # render.com blueprint
 ├── Dockerfile                       # optional container build
 ├── scripts/                         # cross-platform launchers (node)
@@ -1172,8 +1214,8 @@ mindmirror/
 │   │   ├── risk_engine.py           # regex + AST scanner
 │   │   ├── ast_parser.py            # layered flow-graph builder
 │   │   ├── blast_radius.py          # service-graph impact calc
-│   │   ├── rl_agent.py              # deterministic matrix
-│   │   ├── llm_agent.py             # Groq + simulator fallback
+│   │   ├── rl_agent.py              # Q-learning over a rule-matrix prior
+│   │   ├── llm_agent.py             # Claude + simulator fallback
 │   │   ├── arbiter.py               # conflict resolution
 │   │   ├── deploy_window.py         # tight vs comfortable
 │   │   ├── rollback.py              # pre-armed rollback plan
@@ -1225,7 +1267,7 @@ mindmirror/
 
 - Node 18+
 - Python 3.10+ (3.13 works)
-- Optional: Groq API key from console.groq.com (free)
+- Optional: Claude credentials — `ant auth login`, or an Anthropic API key
 - Optional: a GitHub OAuth App with Device Flow enabled
 
 ### First-time setup
@@ -1244,11 +1286,12 @@ npm install in frontend/.
 Copy .env.example to .env and fill in:
 
 ```
-GROQ_API_KEY=gsk_xxxxxxxxxx
+ANTHROPIC_API_KEY=<your key>     # or: ant auth login, then LLM_ENABLED=true
 GITHUB_CLIENT_ID=Iv1.xxxxxxxxxxxxxxxx
 ```
 
-Leaving GROQ_API_KEY unset falls back to the deterministic simulator.
+Without Claude credentials the LLM agent falls back to the deterministic
+simulator.
 Leaving GITHUB_CLIENT_ID unset hides every GitHub surface — the 5
 demo scenarios on the landing page still work.
 
@@ -1321,13 +1364,28 @@ MindMirror is a working prototype for a hackathon demo. Things that are
 
 - Risk engine scans real code, finds real issues, emits real line
   numbers and evidence.
-- LLM reasoning uses real Groq calls on real prompts grounded in real
-  scan context.
+- LLM reasoning uses real Claude calls (when credentials are set) on
+  prompts grounded in real scan context. Each decision names the model
+  that answered, or `simulation/rules@v1` when the simulator did.
 - GitHub integration is real end-to-end (sign-in → repo list → commit
   analysis → architecture viz → real PR creation on your repo).
 - Flow graph is computed from real AST / real file imports.
-- Blast radius uses a fixed service graph but maps onto real keywords
-  in the user's code.
+
+Things that are **illustrative, not validated predictors** — they show
+what the decision layer can output, and none has been checked against
+real incidents:
+
+- **Blast radius** — a fixed nine-service graph with hand-set session
+  percentages and recovery times, matched to keywords in the code.
+- **Historical blame** — counts of matching findings per author in a
+  local 30-day JSON log, seeded with demo authors.
+- **Rollback plans** — a `git revert` command plus templated recovery
+  steps per service.
+- **Risk debt** — hand-set increments per action with a fixed threshold.
+- **Deployment windows** — fixed thresholds (2 h tight mode, 02:00
+  canary slot, 5 % → 25 % → 100 % stages).
+- **Scenario 3's LLM answer** — scripted by the simulator (§8), not
+  produced by a model.
 
 Things that are **scoped down** (surfaced honestly in the UI):
 
@@ -1368,7 +1426,7 @@ Things that are **scoped down** (surfaced honestly in the UI):
 
 ### Models + APIs
 
-- **Groq** — llama-3.3-70b-versatile via the groq Python SDK.
+- **Claude** (Anthropic) — `claude-opus-5-5` via the `anthropic` Python SDK.
 - **GitHub REST API** — Device Flow, repos, commits, contents, pulls,
   git/refs.
 
@@ -1379,4 +1437,4 @@ Framer Motion · Lucide · FastAPI · Uvicorn · Pydantic v2 · httpx.
 
 ---
 
-_Last updated: April 2026._
+_Last updated: December 2026._

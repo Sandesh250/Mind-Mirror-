@@ -115,7 +115,7 @@ def health() -> dict:
     return {
         "status": "ok",
         "llm_enabled": config.LLM_ENABLED,
-        "llm_provider": f"nebius/{config.NEBIUS_MODEL}" if config.LLM_ENABLED else "simulation",
+        "llm_provider": f"anthropic/{config.LLM_MODEL}" if config.LLM_ENABLED else "simulation",
         "github_enabled": config.GITHUB_ENABLED,
         "time": datetime.utcnow().isoformat() + "Z",
     }
@@ -515,14 +515,38 @@ _AI_EXPLOIT_SYSTEM_PROMPT = (
     "file's top findings, category, severity, and line. Ground every "
     "finding you emit in that scan context: cite specific file paths from "
     "the list whenever possible, and never invent files that don't appear "
-    "in the context. "
-    "Reply ONLY with valid JSON of the shape: "
-    '{"summary": "...", "findings": [{"title": "...", '
-    '"severity": "critical|high|medium|low|info", '
-    '"file": "optional/path from the context", "detail": "..."}]}. '
+    "in the context. Set a finding's file to null when it isn't tied to "
+    "one file. "
     "Max 6 findings. One sentence per detail. If the context is empty or "
     "nothing meaningful jumps out, emit fewer findings — don't pad."
 )
+
+# Structured outputs constrain the exploitation reply to this shape.
+_AI_EXPLOIT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "severity": {
+                        "type": "string",
+                        "enum": ["critical", "high", "medium", "low", "info"],
+                    },
+                    "file": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                    "detail": {"type": "string"},
+                },
+                "required": ["title", "severity", "file", "detail"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["summary", "findings"],
+    "additionalProperties": False,
+}
 
 
 def _build_exploit_prompt(body: "AIExploitationRequest") -> str:
@@ -629,41 +653,49 @@ async def github_ai_exploitation(
             detail={
                 "error": "llm_not_configured",
                 "detail": (
-                    "MindMirror's LLM backend isn't configured. Add NEBIUS_API_KEY "
-                    "to the backend .env and restart to enable AI exploitation."
+                    "MindMirror's LLM backend isn't configured. Add ANTHROPIC_API_KEY "
+                    "to the backend .env (or sign in with `ant auth login` and set "
+                    "LLM_ENABLED=true), then restart to enable AI exploitation."
                 ),
             },
         )
 
     user_prompt = _build_exploit_prompt(body)
     result: dict | None = None
-    model_label = f"nebius/{config.NEBIUS_MODEL}"
+    model_label = f"anthropic/{config.LLM_MODEL}"
 
     try:
         import asyncio as _asyncio
 
-        from openai import OpenAI
+        from anthropic import AsyncAnthropic
 
-        def _call() -> dict:
-            client = OpenAI(base_url=config.NEBIUS_BASE_URL, api_key=config.NEBIUS_API_KEY)
-            resp = client.chat.completions.create(
-                model=config.NEBIUS_MODEL,
-                temperature=0.2,
-                max_tokens=640,
-                response_format={"type": "json_object"},
-                messages=[
-                    {"role": "system", "content": _AI_EXPLOIT_SYSTEM_PROMPT},
-                    {"role": "user", "content": user_prompt},
-                ],
-            )
-            raw = resp.choices[0].message.content or "{}"
-            return json.loads(raw)
+        async def _call() -> tuple[dict, str]:
+            async with AsyncAnthropic(timeout=config.LLM_TIMEOUT_SEC) as client:
+                resp = await client.beta.messages.create(
+                    model=config.LLM_MODEL,
+                    max_tokens=config.LLM_MAX_TOKENS,
+                    betas=["server-side-fallback-2026-07-01"],
+                    fallbacks="default",
+                    output_config={
+                        "effort": config.LLM_EFFORT,
+                        "format": {"type": "json_schema", "schema": _AI_EXPLOIT_SCHEMA},
+                    },
+                    system=_AI_EXPLOIT_SYSTEM_PROMPT,
+                    messages=[{"role": "user", "content": user_prompt}],
+                )
+            if resp.stop_reason in {"refusal", "max_tokens"}:
+                category = getattr(resp.stop_details, "category", None)
+                raise RuntimeError(
+                    f"Claude stopped with {resp.stop_reason}"
+                    + (f" ({category})" if category else "")
+                )
+            text = next((b.text for b in resp.content if b.type == "text"), "{}")
+            return json.loads(text), resp.model
 
-        result = await _asyncio.wait_for(
-            _asyncio.to_thread(_call), timeout=config.LLM_TIMEOUT_SEC
-        )
+        result, served_by = await _asyncio.wait_for(_call(), timeout=config.LLM_TIMEOUT_SEC)
+        model_label = f"anthropic/{served_by}"
     except Exception as e:  # noqa: BLE001
-        log.warning("ai-exploitation nebius failed: %s", e)
+        log.warning("ai-exploitation claude failed: %s", e)
         raise HTTPException(
             status_code=502,
             detail={
@@ -675,8 +707,7 @@ async def github_ai_exploitation(
             },
         )
 
-    # The model can return a non-object top-level JSON (array/scalar) despite
-    # json_object mode; treat anything but a dict as an empty result.
+    # Structured outputs guarantee an object; keep the check as a safety net.
     if not isinstance(result, dict):
         result = {}
 

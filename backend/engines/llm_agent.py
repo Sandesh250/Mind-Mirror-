@@ -1,13 +1,14 @@
-"""LLM agent — Nebius Token Factory by default, scenario-aware simulator as fallback.
+"""LLM agent — Claude via the Anthropic API, scenario-aware simulator as fallback.
 
 Flow:
-1. If NEBIUS_API_KEY is set, call Nebius (OpenAI-compatible) with a JSON-mode
-   prompt and parse the JSON.
-2. On any network / parse / timeout failure, fall back to a deterministic
-   simulator that returns realistic scenario-aware decisions.
+1. If the LLM is enabled (see config.LLM_ENABLED), send one request to Claude
+   with structured outputs, so the reply always matches _DECISION_SCHEMA.
+2. On a refusal, network error, timeout or unusable reply, fall back to a
+   deterministic simulator that returns realistic scenario-aware decisions.
+   The result's "model" field says which one answered.
 
-The simulator is also used when NEBIUS_API_KEY is unset — so the product is
-fully demoable without any setup.
+The simulator is also used when the LLM is disabled, so the product is fully
+demoable without any setup.
 """
 from __future__ import annotations
 
@@ -20,6 +21,31 @@ import time
 from .. import config
 
 log = logging.getLogger("mindmirror.llm")
+
+ACTIONS: tuple[str, ...] = (
+    "BLOCK_BUILD",
+    "ALERT_TEAM",
+    "SUGGEST_FIX",
+    "QUARANTINE",
+    "AUTO_FIX",
+    "PASS",
+)
+
+# Structured outputs constrain Claude's reply to this shape.
+_DECISION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "action": {"type": "string", "enum": list(ACTIONS)},
+        "reasoning": {"type": "string"},
+        "confidence": {"type": "number"},
+    },
+    "required": ["action", "reasoning", "confidence"],
+    "additionalProperties": False,
+}
+
+# Retries a request on another Claude model when a safety classifier
+# declines it ("default" lets the API pick the model for the category).
+_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 _SYSTEM_PROMPT = (
     "You are MindMirror — an autonomous DevSecOps decision agent. "
@@ -36,16 +62,29 @@ _SYSTEM_PROMPT = (
     "a needless BLOCK_BUILD only halts delivery.\n"
     "- Weigh the author signal: a senior/tech-lead author on a non-prod "
     "branch warrants the lighter action.\n"
-    "Reason briefly — two sentences max. Respond ONLY with valid JSON of the "
-    'exact shape: {"action": "...", "reasoning": "...", "confidence": 0.0-1.0}. '
-    "Never include prose outside the JSON."
+    "Keep the reasoning to two sentences. Confidence is a number from 0 to 1."
 )
 
 
+class LLMUnavailable(Exception):
+    """Claude did not return a usable decision; `reason` says why."""
+
+    def __init__(self, reason: str, detail: str = "") -> None:
+        super().__init__(f"{reason}: {detail}" if detail else reason)
+        self.reason = reason
+        self.detail = detail
+
+
 def _build_user_prompt(
-    risk: dict, blast: dict, blame: dict, graph: dict, branch: str, author: str
+    risk: dict,
+    blast: dict,
+    blame: dict,
+    graph: dict,
+    branch: str,
+    author: str,
+    code: str | None = None,
 ) -> str:
-    return f"""CODE ANALYSIS
+    prompt = f"""CODE ANALYSIS
 - Risk score: {risk['risk_score']}/100
 - Exposed secrets: {risk['exposed_secrets']}
 - Top severity: {risk['severity']}
@@ -64,8 +103,76 @@ FLOW GRAPH SUMMARY
 - Dead functions touching sensitive data: {graph.get('dead_functions', [])[:3]}
 - Privilege escalation gaps: {graph.get('privilege_gaps', [])[:2]}
 - Data at risk: {graph.get('data_sensitivity', [])}
+"""
+    if code is not None:
+        prompt += f"\nSOURCE CODE\n```\n{code}\n```\n"
+    return prompt + "\nDecide the right action. Be confident and specific."
 
-Decide the right action. Be confident and specific."""
+
+async def call_claude(
+    risk: dict,
+    blast: dict,
+    blame: dict,
+    graph: dict,
+    branch: str,
+    author: str,
+    code: str | None = None,
+) -> dict:
+    """Send one decision request to Claude and return what it said.
+
+    Returns {"decision": {action, reasoning, confidence}, "served_by": model id,
+    "fallback_ran": bool, "input_tokens": int, "output_tokens": int}.
+    Pass `code` to include the source in the prompt. Raises LLMUnavailable when
+    Claude refuses or the reply can't be used, and the SDK's own exceptions
+    (anthropic.APIError and subclasses) for network and API errors.
+    """
+    from anthropic import AsyncAnthropic  # lazy import so a missing package never breaks module load
+
+    async with AsyncAnthropic(timeout=config.LLM_TIMEOUT_SEC) as client:
+        response = await client.beta.messages.create(
+            model=config.LLM_MODEL,
+            max_tokens=config.LLM_MAX_TOKENS,
+            betas=[_FALLBACK_BETA],
+            fallbacks="default",
+            output_config={
+                "effort": config.LLM_EFFORT,
+                "format": {"type": "json_schema", "schema": _DECISION_SCHEMA},
+            },
+            system=_SYSTEM_PROMPT,
+            messages=[
+                {
+                    "role": "user",
+                    "content": _build_user_prompt(
+                        risk, blast, blame, graph, branch, author, code
+                    ),
+                }
+            ],
+        )
+
+    # Check why it stopped before reading content: a refusal has no usable
+    # content, and a max_tokens stop may have cut the JSON off.
+    if response.stop_reason == "refusal":
+        category = getattr(response.stop_details, "category", None)
+        raise LLMUnavailable("refusal", str(category or "unspecified"))
+    if response.stop_reason == "max_tokens":
+        raise LLMUnavailable("max_tokens", f"reply exceeded {config.LLM_MAX_TOKENS} tokens")
+
+    text = next((b.text for b in response.content if b.type == "text"), None)
+    if text is None:
+        raise LLMUnavailable("no_text", f"stop_reason={response.stop_reason}")
+    try:
+        decision = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise LLMUnavailable("bad_json", str(e)) from e
+
+    iterations = getattr(response.usage, "iterations", None) or []
+    return {
+        "decision": decision,
+        "served_by": response.model,
+        "fallback_ran": any(getattr(it, "type", None) == "fallback_message" for it in iterations),
+        "input_tokens": response.usage.input_tokens,
+        "output_tokens": response.usage.output_tokens,
+    }
 
 
 async def decide(
@@ -77,9 +184,17 @@ async def decide(
     author: str,
     code: str,
     scenario_id: str | None = None,
+    include_code: bool | None = None,
 ) -> dict:
+    """Return the LLM agent's decision in the standard wire shape.
+
+    `include_code` sends the source along with the scan results; it defaults
+    to config.LLM_SEND_CODE.
+    """
     t0 = time.perf_counter()
-    provider = "simulation"
+    if include_code is None:
+        include_code = config.LLM_SEND_CODE
+    provider = "simulation/rules@v1"
     result: dict | None = None
 
     # Scenario 3 is explicitly the "LLM trap" narrative — the simulator fakes
@@ -90,60 +205,39 @@ async def decide(
 
     if config.LLM_ENABLED and not force_simulate:
         try:
-            result = await asyncio.wait_for(
-                _call_llm(risk, blast, blame, graph, branch, author),
+            answer = await asyncio.wait_for(
+                call_claude(
+                    risk, blast, blame, graph, branch, author,
+                    code if include_code else None,
+                ),
                 timeout=config.LLM_TIMEOUT_SEC,
             )
-            provider = f"nebius/{config.NEBIUS_MODEL}"
+            result = answer["decision"]
+            provider = f"anthropic/{answer['served_by']}"
         except Exception as e:
-            log.warning("Nebius call failed, simulating: %s", e)
+            log.warning("Claude call failed, simulating: %s: %s", type(e).__name__, e)
             result = None
 
     if result is None:
         result = _simulate(risk, blast, blame, graph, branch, author, code)
-        provider = provider if provider != "simulation" else "simulation/rules@v1"
 
-    took = int((time.perf_counter() - t0) * 1000)
-    result["time_ms"] = max(result.get("time_ms", took), took if provider.startswith("nebius") else 420)
+    # Real elapsed time, whichever path answered.
+    result["time_ms"] = max(1, int((time.perf_counter() - t0) * 1000))
     result["model"] = provider
     # Clamp + guardrails
     result["action"] = _guardrail(result.get("action", "PASS"), risk)
-    result["confidence"] = max(0.05, min(0.99, float(result.get("confidence", 0.7))))
-    # The model can return valid JSON with 'reasoning' missing or non-string;
-    # downstream (arbiter, UI) reads it directly, so guarantee a non-empty
-    # string and never surface a Python repr of a list/dict.
+    try:
+        confidence = float(result.get("confidence", 0.7))
+    except (TypeError, ValueError):
+        confidence = 0.7
+    result["confidence"] = max(0.05, min(0.99, confidence))
+    # Downstream (arbiter, UI) reads 'reasoning' directly, so guarantee a
+    # non-empty string and never surface a Python repr of a list/dict.
     reasoning = result.get("reasoning")
     result["reasoning"] = (
         reasoning.strip() if isinstance(reasoning, str) else ""
     ) or "No reasoning returned by the model."
     return result
-
-
-async def _call_llm(
-    risk: dict, blast: dict, blame: dict, graph: dict, branch: str, author: str
-) -> dict:
-    """Async wrapper around the synchronous OpenAI-compatible Nebius client."""
-    from openai import OpenAI  # lazy import so a missing package never breaks module load
-
-    def _blocking_call() -> dict:
-        client = OpenAI(base_url=config.NEBIUS_BASE_URL, api_key=config.NEBIUS_API_KEY)
-        resp = client.chat.completions.create(
-            model=config.NEBIUS_MODEL,
-            temperature=0.1,
-            max_tokens=320,
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": _build_user_prompt(risk, blast, blame, graph, branch, author),
-                },
-            ],
-        )
-        raw = resp.choices[0].message.content or "{}"
-        return json.loads(raw)
-
-    return await asyncio.to_thread(_blocking_call)
 
 
 # ---------------- simulator ----------------
@@ -179,7 +273,6 @@ def _simulate(
                 "rotate the key, move to the secret store."
             ),
             "confidence": 0.96,
-            "time_ms": 1180,
         }
 
     # --- Scenario 3: LLM-fooled obfuscated dynamic run — SIMULATED as a PASS ---
@@ -193,7 +286,6 @@ def _simulate(
                 "hotfix branch — looks safe to ship."
             ),
             "confidence": 0.68,
-            "time_ms": 1340,
         }
 
     # --- Scenario 2: SQL injection, feature branch, senior dev ---
@@ -205,7 +297,6 @@ def _simulate(
                 "on a non-prod branch. Low blast radius; context says fix and move on."
             ),
             "confidence": 0.82,
-            "time_ms": 1210,
         }
 
     # --- Scenario 4/5: time-pressured / outdated deps ---
@@ -220,7 +311,6 @@ def _simulate(
                 "queue a fix rather than a hard block."
             ),
             "confidence": 0.78,
-            "time_ms": 1280,
         }
 
     # --- Catch-all by score ---
@@ -229,34 +319,29 @@ def _simulate(
             "action": "BLOCK_BUILD",
             "reasoning": "High-severity issue with material blast radius. Block and alert.",
             "confidence": 0.88,
-            "time_ms": 1200,
         }
     if score >= 60:
         return {
             "action": "ALERT_TEAM",
             "reasoning": "High risk with contained blast radius — alert, don't block.",
             "confidence": 0.77,
-            "time_ms": 1250,
         }
     if score >= 40:
         return {
             "action": "SUGGEST_FIX",
             "reasoning": "Medium risk with a known fix pattern. Queue a suggestion.",
             "confidence": 0.72,
-            "time_ms": 1220,
         }
     if score >= 20:
         return {
             "action": "QUARANTINE",
             "reasoning": "Borderline signal. Quarantine to the sandbox for live verification.",
             "confidence": 0.65,
-            "time_ms": 1180,
         }
     return {
         "action": "PASS",
         "reasoning": "Clean snippet, no notable risk. Proceed with monitoring armed.",
         "confidence": 0.84,
-        "time_ms": 1160,
     }
 
 
@@ -264,13 +349,6 @@ def _guardrail(action: str, risk: dict) -> str:
     """LLM safety net — never let PASS through when secrets are exposed."""
     if risk["exposed_secrets"] and action == "PASS":
         return "BLOCK_BUILD"
-    if action not in {
-        "BLOCK_BUILD",
-        "ALERT_TEAM",
-        "SUGGEST_FIX",
-        "QUARANTINE",
-        "AUTO_FIX",
-        "PASS",
-    }:
+    if action not in ACTIONS:
         return "ALERT_TEAM"
     return action
